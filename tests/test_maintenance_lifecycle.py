@@ -8,15 +8,17 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from nos_server.configuration import _warn_legacy_day_length
 from nos_server.maintenance import DataLock
 from nos_server.operations import OperationCancelled, wait_process
 from nos_server.settings import Settings
 from nos_server.steamcmd import UpdateError, update_server
 from nos_server.supervisor import Supervisor
-from nos_server.wine import prepare_wine_prefix
+from nos_server.wine import WineError, prepare_wine_prefix
 
 
 class MaintenanceLifecycleTests(unittest.TestCase):
@@ -97,6 +99,7 @@ class MaintenanceLifecycleTests(unittest.TestCase):
 
     def test_start_waits_for_restore_before_accessing_game_files(self) -> None:
         supervisor = Supervisor(self.settings)
+        supervisor.prepared = True
         owner = DataLock(self.directory)
         entered = threading.Event()
         with patch.object(
@@ -126,7 +129,11 @@ class MaintenanceLifecycleTests(unittest.TestCase):
             patch.object(
                 supervisor, "perform_update", side_effect=UpdateError("offline")
             ) as update,
-            patch.object(supervisor.shutdown_event, "wait", return_value=False),
+            patch.object(
+                supervisor.shutdown_event,
+                "wait",
+                side_effect=self.assert_backoff_unlocked,
+            ),
             patch("nos_server.supervisor.ServerProcess") as start,
         ):
             self.assertFalse(supervisor.start_server("manual"))
@@ -135,6 +142,103 @@ class MaintenanceLifecycleTests(unittest.TestCase):
         with patch("nos_server.steamcmd._run_steamcmd", return_value=(0, False)):
             update_server(self.settings)
         self.assertFalse(self.settings.incomplete_update_file.exists())
+
+    def assert_backoff_unlocked(self, delay: float) -> bool:
+        self.assertEqual(delay, self.settings.update_retry_delay_seconds)
+        other = DataLock(self.directory)
+        self.assertTrue(other.try_acquire())
+        other.release()
+        return False
+
+    def test_sleep_cancels_deferred_preparation_during_unlocked_retry(self) -> None:
+        supervisor = Supervisor(self.settings)
+        waiting = threading.Event()
+        original_wait = supervisor.sleep_event.wait
+
+        def wait_for_sleep(delay: float) -> bool:
+            self.assert_backoff_unlocked(delay)
+            waiting.set()
+            return original_wait(3)
+
+        with (
+            patch(
+                "nos_server.supervisor.prepare_wine_prefix",
+                side_effect=WineError("offline"),
+            ) as wine,
+            patch.object(supervisor.sleep_event, "wait", side_effect=wait_for_sleep),
+            patch("nos_server.supervisor.ServerProcess") as game,
+        ):
+            thread = threading.Thread(target=supervisor.start_server)
+            thread.start()
+            try:
+                self.assertTrue(waiting.wait(3))
+                self.assertEqual(
+                    supervisor.dispatch_control("sleep")["message"], "sleep requested"
+                )
+                thread.join(2)
+                self.assertFalse(thread.is_alive())
+            finally:
+                supervisor.sleep_event.set()
+                thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(supervisor.state.snapshot()["state"], "SLEEPING")
+        wine.assert_called_once()
+        game.assert_not_called()
+
+    def test_legacy_day_length_starts_and_warns_once_across_wakes(self) -> None:
+        supervisor = Supervisor(self.settings)
+        _warn_legacy_day_length.cache_clear()
+        self.addCleanup(_warn_legacy_day_length.cache_clear)
+        with (
+            patch.dict(os.environ, {"DAY_LENGTH": "60"}),
+            redirect_stderr(io.StringIO()) as stderr,
+            patch("nos_server.supervisor.prepare_wine_prefix", return_value="fixture"),
+            patch("nos_server.supervisor.ServerProcess") as process,
+        ):
+            process.return_value.start.return_value = 123
+            process.return_value.stop.return_value = 0
+            supervisor.prepare()
+            for _ in range(2):
+                self.assertTrue(supervisor.start_server("manual"))
+                supervisor.stop_server("test")
+            self.assertEqual(process.return_value.start.call_count, 2)
+            self.assertIn(
+                "DayLength=60", self.settings.game_ini.read_text().splitlines()
+            )
+            self.assertEqual(stderr.getvalue().count("DAY_LENGTH=60"), 1)
+
+    def test_wake_reapplies_managed_settings_after_restore(self) -> None:
+        supervisor = Supervisor(self.settings)
+        with patch("nos_server.supervisor.prepare_wine_prefix", return_value="fixture"):
+            supervisor.prepare()
+        self.settings.game_ini.write_text(
+            "[ServerSetting]\nServerName=Archive\n[Custom]\nKept=42\n"
+        )
+        self.settings.engine_ini.write_text(
+            "[URL]\nPort=9000\n[OnlineSubsystemSteam]\nGameServerQueryPort=9001\n"
+        )
+        with (
+            patch.dict(os.environ, {"SERVER_NAME": "Deployment"}),
+            patch.object(supervisor, "perform_update") as update,
+            patch("nos_server.supervisor.ServerProcess") as process,
+        ):
+
+            def start() -> int:
+                self.assertIn(
+                    "ServerName=Deployment", self.settings.game_ini.read_text()
+                )
+                self.assertIn("Kept=42", self.settings.game_ini.read_text())
+                self.assertIn("Port=7777", self.settings.engine_ini.read_text())
+                self.assertIn(
+                    "GameServerQueryPort=27015", self.settings.engine_ini.read_text()
+                )
+                return 123
+
+            process.return_value.start.side_effect = start
+            process.return_value.stop.return_value = 0
+            self.assertTrue(supervisor.start_server("manual"))
+            supervisor.stop_server("test")
+            update.assert_not_called()
 
     def test_sleep_cancels_a_wake_waiting_for_maintenance(self) -> None:
         supervisor = Supervisor(self.settings)

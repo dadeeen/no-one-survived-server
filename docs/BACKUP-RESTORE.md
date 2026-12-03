@@ -40,6 +40,8 @@ Backups reject symbolic links and special files before creating an archive or pr
 
 Before replacing any saves, `nos-restore` checks the entire archive and extracts it into a private directory (`umask 0077`). It rejects paths outside `saved/`, links and special files.
 
+For a separate save volume, mount it at a parent directory such as `/data/world-volume` and set `SAVED_DIR=/data/world-volume/saved`. Restore needs to rename this subdirectory. When moving existing saves, back them up and place them in the subdirectory before starting the container.
+
 ### Where are my previous saves after an interrupted restore?
 
 During the swap, `nos-restore` renames the previous save directory. It sits alongside `SAVED_DIR` and, with the default settings, is named `/data/saved.before-restore.<timestamp>.<suffix>`. If the swap fails or is interrupted by `SIGHUP`, `SIGINT` or `SIGTERM`, the script tries to move the previous directory back to `SAVED_DIR`. If that fails, the error message gives the path to the retained data.

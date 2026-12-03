@@ -187,15 +187,24 @@ try {
 
     $mount = "type=bind,source=$worktree,target=/work"
 
-    Write-Host "`n== Python 3.13: format, lint, typing, tests, compile =="
+    Write-Host "`n== Python 3.13 and Linux shell checks =="
     Invoke-DockerScript -Image "python:3.13-slim" -Mount $mount -Script @'
 set -eu
+export DEBIAN_FRONTEND=noninteractive
+apt-get -o APT::Update::Error-Mode=any update
+apt-get install -y --no-install-recommends bash coreutils findutils grep gzip mawk tar util-linux jq make docker-cli docker-compose
 python -m pip install --disable-pip-version-check --root-user-action=ignore -r requirements-dev.txt
+cp -a /work /tmp/repo
+chmod +x /tmp/repo/docker-entrypoint.sh /tmp/repo/scripts/*.sh
+chown -R nobody:nogroup /tmp/repo
+cd /tmp/repo
 ruff format --check src tests
 ruff check src tests
 mypy --strict src/nos_server
-PYTHONPATH=src python -m unittest discover -s tests -v
+runuser -u nobody -- env PYTHONPATH=src python scripts/test-python.py
 python -m compileall -q src tests
+for script in docker-entrypoint.sh scripts/*.sh; do bash -n "$script" || exit; done
+runuser -u nobody -- ./scripts/test-shell-behavior.sh
 '@
 
     if ($Audit) {
@@ -206,20 +215,6 @@ python -m pip install --disable-pip-version-check --root-user-action=ignore pip-
 pip-audit -r requirements-dev.txt
 '@
     }
-
-    Write-Host "`n== Linux shell syntax and behavior =="
-    Invoke-DockerScript -Image "debian:trixie-slim" -Mount $mount -Script @'
-set -eu
-export DEBIAN_FRONTEND=noninteractive
-apt-get -o APT::Update::Error-Mode=any update
-apt-get install -y --no-install-recommends bash coreutils findutils grep gzip mawk python3 tar util-linux
-cp -a /work /tmp/repo
-chmod +x /tmp/repo/docker-entrypoint.sh /tmp/repo/scripts/*.sh
-chown -R nobody:nogroup /tmp/repo
-cd /tmp/repo
-for script in docker-entrypoint.sh scripts/*.sh; do bash -n "$script" || exit; done
-runuser -u nobody -- ./scripts/test-shell-behavior.sh
-'@
 
     Write-Host "`n== Compose and Portainer models =="
     Copy-Item .env.example .env -Force

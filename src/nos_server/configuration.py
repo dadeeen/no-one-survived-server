@@ -3,10 +3,18 @@ from __future__ import annotations
 import math
 import os
 import secrets
+import sys
+from functools import cache
 from typing import Callable
 
-from .ini_merge import merge_ini
-from .settings import Settings, SettingsError, read_json_object, read_secret
+from .ini_merge import ARRAY_OPERATORS, ini_section_values, merge_ini
+from .settings import (
+    TRUE_VALUES,
+    Settings,
+    SettingsError,
+    read_json_object,
+    read_secret,
+)
 
 
 def _bool_text(raw: str) -> str:
@@ -52,6 +60,16 @@ def _float_range(minimum: float, maximum: float) -> Callable[[str], str]:
         return str(value)
 
     return convert
+
+
+@cache
+def _warn_legacy_day_length(minutes: str) -> None:
+    print(
+        f"[config] WARNING: Passing DAY_LENGTH={minutes} through for compatibility. "
+        "The game documents 45, 90 or 120 minutes.",
+        file=sys.stderr,
+        flush=True,
+    )
 
 
 # env name -> (section, key, converter, secret)
@@ -151,7 +169,7 @@ def build_updates() -> tuple[dict[str, dict[str, str]], list[str]]:
             ):
                 raise SettingsError("Invalid INI key in GAME_INI_OVERRIDES")
             lookup_key = key.strip()
-            if lookup_key.startswith(("+", ".", "-", "!")):
+            if lookup_key.startswith(ARRAY_OPERATORS):
                 lookup_key = lookup_key[1:].strip()
             normalized_key = (section.strip().casefold(), lookup_key.casefold())
             if normalized_key in MANAGED_INI_KEYS:
@@ -179,25 +197,38 @@ def apply_configuration(settings: Settings) -> list[str]:
     settings.game_ini.parent.mkdir(parents=True, exist_ok=True)
     first_creation = not settings.game_ini.exists()
     updates, applied = build_updates()
+    day_length = updates.get("GameSettings", {}).get("DayLength")
+    if day_length is not None and day_length not in ("45", "90", "120"):
+        _warn_legacy_day_length(day_length)
     server_updates = updates.get("ServerSetting", {})
-    if (
-        first_creation
-        and server_updates.get("NeedPassword") == "True"
-        and not server_updates.get("Password")
-    ):
-        raise SettingsError(
-            "SERVER_PASSWORD or SERVER_PASSWORD_FILE is required when "
-            "REQUIRE_PASSWORD=true on first creation"
-        )
+    generated: str | None = None
     if first_creation and "AdminPassword" not in server_updates:
         generated = secrets.token_urlsafe(24)
         server_updates = updates.setdefault("ServerSetting", {})
         server_updates["AdminPassword"] = generated
-        settings.state_dir.mkdir(parents=True, exist_ok=True)
-        secret_path = settings.state_dir / "generated-admin-password"
-        _write_private_text(secret_path, generated + "\n")
         applied.append("ServerSetting.AdminPassword (generated)")
-    merge_ini(settings.game_ini, updates, settings.template_game_ini)
+
+    def check_passwords(merged: str) -> None:
+        effective = ini_section_values(merged, "ServerSetting")
+        if effective.get("needpassword", "").strip().lower() in TRUE_VALUES:
+            if not effective.get("password", "").strip() or (
+                first_creation and "Password" not in server_updates
+            ):
+                raise SettingsError(
+                    "Password protection requires a non-empty password. "
+                    "Set SERVER_PASSWORD or SERVER_PASSWORD_FILE."
+                )
+        if generated is not None:
+            settings.state_dir.mkdir(parents=True, exist_ok=True)
+            secret_path = settings.state_dir / "generated-admin-password"
+            _write_private_text(secret_path, generated + "\n")
+
+    merge_ini(
+        settings.game_ini,
+        updates,
+        settings.template_game_ini,
+        before_write=check_passwords,
+    )
     settings.game_ini.chmod(0o600)
     merge_ini(
         settings.engine_ini,

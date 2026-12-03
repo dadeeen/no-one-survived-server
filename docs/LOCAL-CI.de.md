@@ -28,7 +28,7 @@ Dabei werden ausgeführt:
 
 - Ruff-Format- und Lint-Prüfungen mit Zielversion Python 3.13;
 - strikte Mypy-Prüfung mit Zielversion Python 3.13;
-- die vollständige Unit-Test-Suite unter Python 3.13;
+- alle Unit-Tests unter Python 3.13 als unprivilegierter Benutzer. Übersprungene Tests gelten als Fehler;
 - Python-Bytecode-Kompilierung;
 - Linux-Shell-Syntax- und Verhaltenstests;
 - alle unterstützten Compose- und Portainer-Kombinationen einschließlich Secrets-Overlay;
@@ -86,7 +86,7 @@ Lokale Integrationstests veröffentlichen UDP-Ports ausschließlich auf `127.0.0
 
 Veröffentlichte Images werden über einen gültigen Tag nach dem Muster `vMAJOR.MINOR.PATCH`, optional mit gültigem SemVer-Pre-Release-Zusatz, oder über einen bewusst ausgelösten manuellen Workflow erstellt. Vor dem Push eines Images führt der Release-Workflow Folgendes aus:
 
-1. Release-Tag validieren und verhindern, dass ein Pre-Release `latest` verschiebt;
+1. das Versionsformat prüfen und `latest` und `MAJOR.MINOR` nur auf passende stabile Versionen vorziehen;
 2. zuverlässig prüfen, dass der exakte Tag noch nicht existiert, und bei einer unklaren Registry-Antwort abbrechen;
 3. unveränderlichen Debian-Image-Digest ermitteln;
 4. ein Discovery-Image ohne Layer-Cache bauen;

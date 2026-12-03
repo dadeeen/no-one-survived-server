@@ -119,13 +119,15 @@ Nur nicht leere Spielkonfigurationsvariablen überschreiben Werte in `Game.ini`.
 | `ZOMBIE_STRENGTH` | `GameSettings.ZombieStreng` | 0–3 |
 | `SPECIAL_ZOMBIE` | `GameSettings.SpecialZombie` | Boolean |
 | `YEAR_DAYS` | `GameSettings.YearDay` | 1–365 |
-| `DAY_LENGTH` | `GameSettings.DayLength` | 1–240 |
+| `DAY_LENGTH` | `GameSettings.DayLength` | Das Spiel dokumentiert 45, 90 oder 120 Minuten. Neue Konfigurationen verwenden 120. |
 | `PERMADEATH` | `GameSettings.PermanentDead` | Boolean |
 | `MATERIAL_AMOUNT` | `GameSettings.MaterialNum` | Ganzzahlige Auswahl 0–3 |
 | `ITEM_SPAWN` | `GameSettings.ItemSpawn` | Ganze Tage ≥ 0; 0 deaktiviert den Respawn |
 | `VIRUS_FATALITY_RATE` | `GameSettings.VirusFatalityRate` | 0–1 |
 | `NOVICE_GIFT_BAG` | `GameSettings.GiftBagForNovices` | Boolean |
 | `NPC_ITEM_SPAWN` | `GameSettings.NPCItemSpawn` | Ganze Tage ≥ 1 |
+
+Andere ganze Zahlen von 1 bis 240 übernimmt der Container mit einer einmaligen Warnung pro Containerstart. Bleibt `DAY_LENGTH` leer, gilt der Wert der vorhandenen `Game.ini`.
 
 Zukünftige oder seltene Einstellungen können über `GAME_INI_OVERRIDES` als JSON übergeben werden:
 
@@ -134,6 +136,8 @@ GAME_INI_OVERRIDES={"ServerSetting":{"FutureSetting":"Value"},"GameSettings":{"A
 ```
 
 `GAME_INI_OVERRIDES` ist bewusst auf Schlüssel beschränkt, die nicht bereits über die oben aufgeführten dedizierten Umgebungsvariablen verwaltet werden. Eine Kollision mit einem verwalteten Schlüssel wird unabhängig von Groß-/Kleinschreibung abgelehnt, statt Werte wie `Password` oder `AdminPassword` still zu überschreiben. Dies gilt auch für Schlüssel mit einem Unreal-INI-Operatorpräfix (`+`, `.`, `-` oder `!`); Operatoren für nicht verwaltete Array-Schlüssel bleiben unterstützt.
+
+Array-Überschreibungen werden in JSON-Reihenfolge nach den manuellen INI-Einträgen angewendet. Manuelle Einträge bleiben bei erneutem Anwenden erhalten.
 
 Abschnitts- und Schlüsselnamen dürfen nicht leer sein. Schlüssel dürfen nicht mit `[`, `;` oder `#` beginnen; diese Zeichen leiten Abschnittsüberschriften oder Kommentare statt Einstellungen ein.
 
@@ -147,7 +151,7 @@ Docker-Secrets werden empfohlen:
 docker compose -f compose.yaml -f compose.secrets.yaml up -d
 ```
 
-Leere direkte Passwortvariablen gelten als nicht gesetzt, damit optionale Compose-Interpolation sicher bleibt. Leere Passwortdateien werden abgelehnt. Beim erstmaligen Erstellen erfordert `REQUIRE_PASSWORD=true` ein nicht leeres `SERVER_PASSWORD` oder `SERVER_PASSWORD_FILE`. Wird kein Admin-Passwort vorgegeben, erzeugt der Container ein zufälliges Passwort und speichert es mit Modus `0600` unter `/data/state/generated-admin-password`.
+Leere Passwortvariablen gelten als nicht gesetzt. Leere Passwortdateien werden abgelehnt. Bei aktivierter Passwortpflicht `SERVER_PASSWORD` oder `SERVER_PASSWORD_FILE` setzen oder das vorhandene Passwort in `Game.ini` beibehalten. Fehlt beim ersten Erstellen der Konfiguration ein Admin-Passwort, erzeugt der Container eines und speichert es mit Modus `0600` unter `/data/state/generated-admin-password`.
 
 ## Wine und persistente Pfade
 

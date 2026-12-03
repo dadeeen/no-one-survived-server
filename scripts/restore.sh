@@ -29,6 +29,15 @@ esac
 SAVED_DIR="$saved_root"
 exec 9>"$data_root/.nos-maintenance.lock"
 flock -n 9 || { echo "data is busy; put the game to sleep and retry after maintenance" >&2; exit 1; }
+if [[ -e "$SAVED_DIR" ]]; then
+  if mountpoint -q -- "$SAVED_DIR"; then
+    echo "Cannot restore: SAVED_DIR is a mount point. Mount its parent and use a subdirectory for SAVED_DIR." >&2
+    exit 2
+  elif (( $? != 32 )); then
+    echo "Unable to determine whether SAVED_DIR is a mount point: $SAVED_DIR" >&2
+    exit 1
+  fi
+fi
 saved_parent="$(dirname "$SAVED_DIR")"
 saved_name="$(basename "$SAVED_DIR")"
 mkdir -p "$saved_parent"

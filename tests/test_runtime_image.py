@@ -154,15 +154,16 @@ class RuntimeImageTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
         self.assertIn('tags: ["v*"]', workflow)
         self.assertNotIn("branches: [main]", workflow)
-        self.assertIn("group: publish-${{ github.ref }}", workflow)
-        self.assertIn("Validate release ref", workflow)
-        self.assertIn("valid vMAJOR.MINOR.PATCH SemVer", workflow)
-        self.assertIn("Numeric pre-release identifiers", workflow)
-        self.assertIn("steps.release.outputs.publish_latest", workflow)
-        self.assertIn("Refuse to overwrite an existing release tag", workflow)
+        self.assertIn("group: publish-container-releases", workflow)
+        self.assertIn("queue: max", workflow)
+        self.assertIn("bash scripts/check-release-tags.sh", workflow)
         self.assertIn(
-            "Unable to verify whether the release tag already exists", workflow
+            "enable=${{ steps.release.outputs.publish_latest == 'true' }}", workflow
         )
+        self.assertIn(
+            "enable=${{ steps.release.outputs.publish_minor == 'true' }}", workflow
+        )
+        self.assertIn('"--latest=$PUBLISH_LATEST"', workflow)
         self.assertIn("DEBIAN_IMAGE=${{ steps.pins.outputs.debian_image }}", workflow)
         self.assertIn(
             "WINE_PACKAGE_VERSION=${{ steps.pins.outputs.wine_package_version }}",
@@ -178,11 +179,16 @@ class RuntimeImageTests(unittest.TestCase):
             workflow.index("Build and push release image"),
         )
         self.assertIn("name: GitHub release", workflow)
-        self.assertIn("needs: publish", workflow)
+        self.assertIn("needs: [publish, attest]", workflow)
+        self.assertIn("subject-digest: ${{ needs.publish.outputs.digest }}", workflow)
+        self.assertIn('[[ "$current" == "$PUBLISHED_DIGEST" ]]', workflow)
         self.assertIn("contents: write", workflow)
         self.assertIn('gh release create "${GITHUB_REF_NAME}"', workflow)
         self.assertIn("--verify-tag", workflow)
-        self.assertIn("--generate-notes", workflow)
+        self.assertIn(
+            '--notes "[Changelog]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/CHANGELOG.md)"',
+            workflow,
+        )
         self.assertIn("release_flags+=(--prerelease)", workflow)
 
     def test_ci_validates_secret_overlay_and_local_runner(self) -> None:

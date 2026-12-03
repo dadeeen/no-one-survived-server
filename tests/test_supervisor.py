@@ -10,7 +10,7 @@ import unittest
 from typing import Any
 from unittest.mock import patch
 
-from nos_server.a2s import ServerInfo
+from nos_server.a2s import A2SError, ServerInfo
 from nos_server.settings import Settings
 from nos_server.steamcmd import UpdateError
 from nos_server.supervisor import Supervisor
@@ -422,7 +422,9 @@ class SupervisorTests(unittest.TestCase):
                 if sleep_calls >= 2:
                     supervisor.shutdown_event.set()
 
-            info = ServerInfo(1, "Test", "Map01", "WRSH", "NoS", 1963370, 0, 8, 0)
+            info = ServerInfo(
+                1, "Test", "Map01", "WRSH", "NoS", 1963370, 0, 8, 0, 1963370
+            )
             with (
                 patch("nos_server.supervisor.query_info", return_value=info) as query,
                 patch(
@@ -436,6 +438,57 @@ class SupervisorTests(unittest.TestCase):
         idle_index = state.states.index("IDLE")
         self.assertNotIn("RUNNING", state.states[idle_index + 1 :])
         self.assertIsNone(state.values.get("a2s_error"))
+
+    def test_foreign_a2s_app_disables_idle_and_log_fallback(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(
+                os.environ,
+                {
+                    "DATA_DIR": directory,
+                    "RUNTIME_DIR": f"{directory}/runtime",
+                    "ALLOW_LOG_ONLY_IDLE": "true",
+                    "IDLE_TIMEOUT_SECONDS": "60",
+                    "MIN_UPTIME_SECONDS": "0",
+                    "IDLE_MIN_SUCCESSFUL_QUERIES": "1",
+                },
+                clear=True,
+            ),
+        ):
+            supervisor = Supervisor(Settings.from_env())
+            state = FakeState()
+            supervisor.state = state  # type: ignore[assignment]
+            supervisor.server = FakeServer()  # type: ignore[assignment]
+            now = 0.0
+            observed_errors = []
+
+            def tick(_seconds: float) -> None:
+                nonlocal now
+                observed_errors.append(state.values["a2s_error"])
+                now += 60
+                if now >= 240:
+                    supervisor.shutdown_event.set()
+
+            foreign = ServerInfo(
+                1, "Other server", "Map", "Other", "Other", 730, 0, 8, 0, 730
+            )
+            with (
+                patch(
+                    "nos_server.supervisor.query_info",
+                    side_effect=[
+                        foreign,
+                        foreign,
+                        A2SError("timeout"),
+                        A2SError("timeout"),
+                    ],
+                ),
+                patch("nos_server.supervisor.time.monotonic", side_effect=lambda: now),
+                patch("nos_server.supervisor.time.sleep", side_effect=tick),
+            ):
+                self.assertEqual(supervisor.monitor_server(), "shutdown")
+            self.assertEqual(observed_errors[:2], ["Unexpected A2S AppID 730"] * 2)
+            self.assertNotIn("IDLE", state.states)
+            self.assertIs(state.values["a2s_ok"], False)
 
 
 if __name__ == "__main__":

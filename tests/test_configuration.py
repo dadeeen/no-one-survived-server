@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +14,108 @@ from nos_server.settings import Settings, SettingsError
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_day_length_accepts_integers_in_the_original_range(self) -> None:
+        for value in ("1", "45", "60", "90", "120", "240"):
+            with (
+                self.subTest(value=value),
+                patch.dict(os.environ, {"DAY_LENGTH": value}, clear=True),
+            ):
+                updates, _ = build_updates()
+                self.assertEqual(updates["GameSettings"]["DayLength"], value)
+        for value in ("0", "241", "90.5", "invalid"):
+            with (
+                self.subTest(value=value),
+                patch.dict(os.environ, {"DAY_LENGTH": value}, clear=True),
+            ):
+                with self.assertRaisesRegex(SettingsError, r"integer 1\.\.240"):
+                    build_updates()
+
+    def test_new_config_and_documented_day_lengths_apply_without_warning(self) -> None:
+        template = Path(__file__).resolve().parents[1] / "config" / "Game.ini.example"
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(
+                os.environ,
+                {"DATA_DIR": directory, "GAME_INI_TEMPLATE": str(template)},
+                clear=True,
+            ),
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            settings = Settings.from_env()
+            apply_configuration(settings)
+            self.assertIn("DayLength=120", settings.game_ini.read_text().splitlines())
+            for value in ("45", "90", "120"):
+                with patch.dict(os.environ, {"DAY_LENGTH": value}):
+                    apply_configuration(settings)
+                    self.assertIn(
+                        f"DayLength={value}", settings.game_ini.read_text().splitlines()
+                    )
+            self.assertEqual(stderr.getvalue(), "")
+
+    def test_existing_day_length_is_preserved_until_explicitly_configured(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"DATA_DIR": directory}, clear=True),
+        ):
+            settings = Settings.from_env()
+            settings.game_ini.parent.mkdir(parents=True)
+            settings.game_ini.write_text(
+                "[GameSettings]\nDayLength=60\n", encoding="utf-8"
+            )
+            apply_configuration(settings)
+            self.assertIn("DayLength=60", settings.game_ini.read_text(encoding="utf-8"))
+            with patch.dict(os.environ, {"DAY_LENGTH": "120"}):
+                apply_configuration(settings)
+            self.assertIn(
+                "DayLength=120", settings.game_ini.read_text(encoding="utf-8")
+            )
+
+    def test_password_policy_checks_existing_utf16_configuration_before_writing(
+        self,
+    ) -> None:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"DATA_DIR": directory}, clear=True),
+        ):
+            settings = Settings.from_env()
+            settings.game_ini.parent.mkdir(parents=True)
+            for requirement, password, overrides in (
+                ("False", "", {"REQUIRE_PASSWORD": "true"}),
+                ('"True"', '""', {}),
+                ("True", '"   "', {}),
+                ("True", "retired\n!Password=ClearArray", {}),
+                (
+                    "False",
+                    "valid",
+                    {"REQUIRE_PASSWORD": "true", "SERVER_PASSWORD": '""'},
+                ),
+            ):
+                with (
+                    self.subTest(requirement=requirement, password=password),
+                    patch.dict(os.environ, overrides),
+                ):
+                    before = f"[serversetting]\nnEedPassword={requirement}\nPassWORD={password}\n".encode(
+                        "utf-16"
+                    )
+                    settings.game_ini.write_bytes(before)
+                    with self.assertRaisesRegex(SettingsError, "non-empty password"):
+                        apply_configuration(settings)
+                    self.assertEqual(settings.game_ini.read_bytes(), before)
+            settings.game_ini.write_text(
+                '[ServerSetting]\nNeedPassword=False\nPassword="Päss=word"\n',
+                encoding="utf-16",
+            )
+            with patch.dict(os.environ, {"REQUIRE_PASSWORD": "true"}):
+                apply_configuration(settings)
+            result = settings.game_ini.read_text(encoding="utf-16")
+            self.assertIn("NeedPassword=True", result)
+            self.assertIn('Password="Päss=word"', result)
+            with patch.dict(os.environ, {"SERVER_PASSWORD": "replacement"}):
+                apply_configuration(settings)
+            self.assertIn(
+                "Password=replacement", settings.game_ini.read_text(encoding="utf-16")
+            )
+
     def test_material_amount_accepts_only_the_four_integer_choices(self) -> None:
         for value in ("0", "1", "2", "3"):
             with (

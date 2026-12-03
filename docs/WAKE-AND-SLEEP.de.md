@@ -38,7 +38,7 @@ Gezählt wird je Quell-IP, nicht global. Pakete verschiedener Quellen werden nic
 Der Supervisor sendet A2S_INFO an den lokalen Steam-Query-Port. Der Leerlauftimer startet nur nach einer erfolgreichen Antwort mit null Spielern. Folgendes setzt ihn zurück:
 
 - mindestens ein Spieler;
-- A2S-Timeout oder ungültige Antwort;
+- A2S-Timeout, ungültige Antwort oder Antwort eines anderen Spiels;
 - Beenden des Serverprozesses;
 - manueller Stop.
 
@@ -66,6 +66,8 @@ Fehlgeschlagene oder abgebrochene Updates hinterlassen eine dauerhafte Markierun
 Auch ein fehlgeschlagener Heartbeat oder Fehler beim Einrichten des Prozesses löst die Bereinigung der Unterprozesse aus. Schlägt das Veröffentlichen der Spiel-PID fehl, stoppt der Supervisor das Spiel unter Beibehaltung der Datensperre. Scheitert das Stoppen, bleiben Prozessreferenz und Sperre für einen weiteren Bereinigungsversuch erhalten. Auch bei fehlgeschlagenem Start des Ausgabethreads werden die anschließenden Wine-Abschaltprüfungen ausgeführt.
 
 Updates, Initialisierung und die gesamte Laufzeit des Spiels verwenden dieselbe Datensperre wie `nos-backup` und `nos-restore`. Ein Wake wartet auf laufende Wartung; periodische Updates werden währenddessen verschoben. Die Datei `/data/.nos-maintenance.lock` nicht löschen, solange der Container oder ein Hilfsprogramm auf das Volume zugreift.
+
+Während der Wartezeit vor einem neuen Startversuch sind Backup und Restore möglich. `nosctl sleep` bricht den ausstehenden Start ab. Beim nächsten Start gelten die konfigurierten Einstellungen und Ports auch für wiederhergestellte INI-Dateien.
 
 Bei ausgeschöpftem `MAX_CRASH_RESTARTS` oder `RESTART_ON_CRASH=false` bleibt der Supervisor im Zustand `ERROR` aktiv und der Healthcheck schlägt fehl. UDP und die Docker-Neustartrichtlinie starten das Spiel dann nicht erneut. `nosctl wake` oder `SIGUSR1` erlaubt einen neuen Start mit zurückgesetztem Crash-Zähler. Ein bewusst ausgelöster Containerneustart setzt den Zähler ebenfalls zurück.
 

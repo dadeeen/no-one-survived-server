@@ -26,6 +26,11 @@ class ServerInfo:
     bots: int
     game_id: int | None = None
 
+    def matches_app_id(self, expected: int) -> bool:
+        if self.game_id is None:
+            return self.app_id == expected & 0xFFFF
+        return self.app_id == expected
+
 
 def _cstring(data: bytes, offset: int) -> tuple[str, int]:
     end = data.find(b"\x00", offset)

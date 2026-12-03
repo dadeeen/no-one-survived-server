@@ -196,7 +196,7 @@ class BugRegressionTests(unittest.TestCase):
 
         self.assertFalse(result)
         prepare.assert_called_once_with(
-            update=True,
+            update=False,
             context="Wake preparation",
         )
         server_process.assert_not_called()

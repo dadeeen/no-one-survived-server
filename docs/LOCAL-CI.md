@@ -28,7 +28,7 @@ This runs:
 
 - Ruff format and lint checks targeting Python 3.13;
 - strict Mypy checks targeting Python 3.13;
-- the complete unit-test suite on Python 3.13;
+- the complete Python 3.13 unit-test suite as an unprivileged user, with skipped tests treated as failures;
 - Python bytecode compilation;
 - Linux shell syntax and behavior tests;
 - all supported Compose and Portainer model combinations, including the secrets overlay;
@@ -86,7 +86,7 @@ Local integration tests publish UDP ports on `127.0.0.1` only. They do not make 
 
 Published images are created from a valid `vMAJOR.MINOR.PATCH` tag, an optional valid SemVer pre-release tag or a deliberate manual workflow run. Before pushing an image, the release workflow:
 
-1. validates the release tag and prevents a pre-release from moving `latest`;
+1. validates the version tag and only advances `latest` and `MAJOR.MINOR` for eligible stable releases;
 2. verifies that an exact tag is absent and fails closed when the registry cannot answer reliably;
 3. resolves the immutable Debian image digest;
 4. builds a no-cache discovery image;

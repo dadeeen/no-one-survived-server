@@ -64,6 +64,22 @@ class BackupRestoreTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.saved / "world.sav").read_bytes(), b"original")
 
+    def test_restore_rejects_mount_point_before_opening_archive(self) -> None:
+        fake_bin = self.data / "bin"
+        fake_bin.mkdir()
+        mountpoint = fake_bin / "mountpoint"
+        mountpoint.write_text("#!/bin/sh\nexit 0\n")
+        mountpoint.chmod(0o755)
+        self.env["PATH"] = str(fake_bin) + os.pathsep + self.env["PATH"]
+        archive = self.data / "unopened.tar.gz"
+        archive.touch()
+        result = self.run_helper("restore.sh", str(archive))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("SAVED_DIR is a mount point", result.stderr)
+        self.assertEqual((self.saved / "world.sav").read_bytes(), b"original")
+        self.assertEqual(list(self.data.glob(".restore-stage.*")), [])
+        self.assertEqual(list(self.data.glob("saved.before-restore.*")), [])
+
     def test_unsupported_files_do_not_replace_valid_backups(self) -> None:
         archive = self.create_backup()
         original = archive.read_bytes()

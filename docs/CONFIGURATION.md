@@ -119,13 +119,15 @@ Only non-empty game-setting variables overwrite values in `Game.ini`. Empty valu
 | `ZOMBIE_STRENGTH` | `GameSettings.ZombieStreng` | 0–3 |
 | `SPECIAL_ZOMBIE` | `GameSettings.SpecialZombie` | boolean |
 | `YEAR_DAYS` | `GameSettings.YearDay` | 1–365 |
-| `DAY_LENGTH` | `GameSettings.DayLength` | 1–240 |
+| `DAY_LENGTH` | `GameSettings.DayLength` | The game documents 45, 90 or 120 minutes. New configurations default to 120. |
 | `PERMADEATH` | `GameSettings.PermanentDead` | boolean |
 | `MATERIAL_AMOUNT` | `GameSettings.MaterialNum` | Integer choice 0–3 |
 | `ITEM_SPAWN` | `GameSettings.ItemSpawn` | Integer days ≥ 0; 0 disables respawn |
 | `VIRUS_FATALITY_RATE` | `GameSettings.VirusFatalityRate` | 0–1 |
 | `NOVICE_GIFT_BAG` | `GameSettings.GiftBagForNovices` | boolean |
 | `NPC_ITEM_SPAWN` | `GameSettings.NPCItemSpawn` | Integer days ≥ 1 |
+
+Other integers from 1 to 240 pass through with one warning per container start. Leave `DAY_LENGTH` empty to keep the value in an existing `Game.ini`.
 
 Future or uncommon settings can be supplied through `GAME_INI_OVERRIDES` as JSON:
 
@@ -134,6 +136,8 @@ GAME_INI_OVERRIDES={"ServerSetting":{"FutureSetting":"Value"},"GameSettings":{"A
 ```
 
 `GAME_INI_OVERRIDES` is intentionally limited to keys that are not managed by the dedicated environment variables above. A case-insensitive collision with a managed key is rejected instead of silently shadowing values such as `Password` or `AdminPassword`. This also applies to keys with an Unreal INI operator prefix (`+`, `.`, `-` or `!`); operators on unmanaged array keys remain supported.
+
+Array overrides run in JSON order after manual INI entries. Reapplying them preserves manual entries.
 
 Section and key names must not be blank. Keys must not begin with `[`, `;` or `#`; these characters introduce section headers or comments instead of settings.
 
@@ -147,7 +151,7 @@ Prefer Docker secrets:
 docker compose -f compose.yaml -f compose.secrets.yaml up -d
 ```
 
-Empty direct password variables are treated as unset so optional Compose interpolation remains safe. Empty password files are rejected. On first creation, `REQUIRE_PASSWORD=true` requires a non-empty `SERVER_PASSWORD` or `SERVER_PASSWORD_FILE`. If no admin password is supplied when `Game.ini` is first created, a random one is generated and saved with mode `0600` at `/data/state/generated-admin-password`.
+Empty password variables are treated as unset. Empty password files are rejected. With password protection enabled, set `SERVER_PASSWORD` or `SERVER_PASSWORD_FILE`, or keep a non-empty password in `Game.ini`. When creating `Game.ini`, the container generates any missing admin password and saves it with mode `0600` at `/data/state/generated-admin-password`.
 
 ## Wine and persistent paths
 

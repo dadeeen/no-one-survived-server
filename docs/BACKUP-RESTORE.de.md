@@ -40,6 +40,8 @@ Backups lehnen symbolische Links und Spezialdateien ab, bevor ein Archiv erstell
 
 Vor dem Austausch prüft `nos-restore` das gesamte Archiv und entpackt es in ein privates Verzeichnis (`umask 0077`). Es lehnt Pfade außerhalb von `saved/`, Links und Spezialdateien ab.
 
+Ein eigenes Spielstand-Volume an einem übergeordneten Verzeichnis wie `/data/world-volume` einhängen und `SAVED_DIR=/data/world-volume/saved` setzen. Beim Restore muss dieses Unterverzeichnis umbenannt werden können. Beim Umzug vorhandene Spielstände sichern und vor dem Containerstart im Unterverzeichnis ablegen.
+
 ### Wo liegen die bisherigen Spielstände nach einem Abbruch?
 
 Beim Austausch benennt `nos-restore` den bisherigen Spielstandordner um. Er liegt neben `SAVED_DIR` und heißt beim Standardpfad `/data/saved.before-restore.<timestamp>.<suffix>`. Scheitert der Austausch oder wird er durch `SIGHUP`, `SIGINT` oder `SIGTERM` unterbrochen, versucht das Skript, den bisherigen Ordner wieder unter `SAVED_DIR` einzusetzen. Schlägt das fehl, nennt die Fehlermeldung den Pfad der erhaltenen Daten.

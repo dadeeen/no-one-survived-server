@@ -4,6 +4,13 @@ All notable changes to this project will be documented here.
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-03
+
+- Restored saves use the configured server settings on the next wake. Idle detection ignores replies from other games.
+- Backup rotation keeps the new archive. Restore and save migration stop before replacing a mount point.
+- INI updates preserve UTF-16 encoding and manual array entries. Password-protected servers require a configured password at startup.
+- New configurations default to 120 minutes per day. Existing overrides such as `DAY_LENGTH=60` pass through with one warning per container start.
+
 ## [0.1.5] - 2026-11-15
 
 ### Fixed

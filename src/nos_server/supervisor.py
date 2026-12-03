@@ -21,6 +21,9 @@ from .wake import WakeListener
 from .wine import WineError, prepare_wine_prefix
 
 
+NOS_APP_IDS = (1963370, 2329680)
+
+
 class Supervisor:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -107,10 +110,16 @@ class Supervisor:
         ):
             path.mkdir(parents=True, exist_ok=True)
 
+    @property
+    def _preparation_cancel(self) -> threading.Event:
+        # A shutdown signal sets both events. A manual sleep cancels work only
+        # when it is being done for a pending start.
+        return self.sleep_event if self._start_in_progress else self.shutdown_event
+
     def perform_update(self, required: bool = False) -> bool:
         self.state.set_state("UPDATING", last_error=None)
         try:
-            update_server(self.settings, self.state.touch, self.shutdown_event)
+            update_server(self.settings, self.state.touch, self._preparation_cancel)
             print("[update] Server files are ready", flush=True)
             return True
         except UpdateError as exc:
@@ -125,7 +134,7 @@ class Supervisor:
             return False
 
     def prepare(self, initial: bool = False, update: bool = False) -> None:
-        with self.data_lock.hold(self.shutdown_event, self.state.touch):
+        with self.data_lock.hold(self._preparation_cancel, self.state.touch):
             self._prepare(initial, update)
 
     def _prepare(self, initial: bool = False, update: bool = False) -> None:
@@ -137,7 +146,7 @@ class Supervisor:
             self.perform_update(required=needs_install)
         ensure_saved_link(self.settings)
         version = prepare_wine_prefix(
-            self.settings, self.state.touch, self.shutdown_event
+            self.settings, self.state.touch, self._preparation_cancel
         )
         applied = apply_configuration(self.settings)
         if applied:
@@ -181,7 +190,7 @@ class Supervisor:
                     startup_retry_attempt=attempt,
                     retry_in_seconds=delay,
                 )
-                if self.shutdown_event.wait(delay):
+                if self._preparation_cancel.wait(delay):
                     return False
         return False
 
@@ -224,45 +233,49 @@ class Supervisor:
     def start_server(self, wake_source: str | None = None) -> bool:
         self._start_in_progress = True
         try:
-            with self.data_lock.hold(self.shutdown_event, self.state.touch):
+            self.wake_event.clear()
+            if self._cancel_start_if_sleep_requested():
+                return False
+            if not self.prepared:
+                # prepare() checks for a missing installation under its own
+                # lock. Release that lock between retries so restores can run.
+                if not self.prepare_initial(update=False, context="Wake preparation"):
+                    self._cancel_start_if_sleep_requested()
+                    return False
+            with self.data_lock.hold(self.sleep_event, self.state.touch):
                 if self._cancel_start_if_sleep_requested():
                     return False
                 return self._start_server(wake_source)
+        except OperationCancelled:
+            if self._cancel_start_if_sleep_requested():
+                return False
+            raise
+        except UpdateError as exc:
+            self._start_in_progress = False
+            delay = self.settings.update_retry_delay_seconds
+            print(
+                f"[update] Wake cancelled after update failure: {exc}; "
+                f"returning to sleep for at least {delay}s",
+                file=sys.stderr,
+                flush=True,
+            )
+            self.state.set_state(
+                "ERROR",
+                last_error=str(exc),
+                pid=None,
+                retry_in_seconds=delay,
+            )
+            self.shutdown_event.wait(delay)
+            return False
         finally:
             self._start_in_progress = False
 
     def _start_server(self, wake_source: str | None = None) -> bool:
-        self.wake_event.clear()
-        if not self.prepared:
-            if not self.prepare_initial(
-                update=not self.settings.executable.exists(),
-                context="Wake preparation",
-            ):
-                return False
-        if self._cancel_start_if_sleep_requested():
-            return False
         if self.settings.update_on_wake or self._update_needs_repair():
-            try:
-                self.perform_update(required=False)
-            except UpdateError as exc:
-                self._start_in_progress = False
-                delay = self.settings.update_retry_delay_seconds
-                print(
-                    f"[update] Wake cancelled after update failure: {exc}; "
-                    f"returning to sleep for at least {delay}s",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                self.state.set_state(
-                    "ERROR",
-                    last_error=str(exc),
-                    pid=None,
-                    retry_in_seconds=delay,
-                )
-                self.shutdown_event.wait(delay)
-                return False
+            self.perform_update(required=False)
             ensure_saved_link(self.settings)
-            apply_configuration(self.settings)
+        # A restore can replace both INI files while the game is asleep.
+        apply_configuration(self.settings)
         if self._cancel_start_if_sleep_requested():
             return False
         self.wake_event.clear()
@@ -327,7 +340,7 @@ class Supervisor:
         next_query = started
         idle_since: float | None = None
         successful_zero_queries = 0
-        a2s_ever_succeeded = False
+        allow_log_fallback = self.settings.allow_log_only_idle
         ready_deadline = started + self.settings.server_ready_timeout_seconds
 
         while not self.shutdown_event.is_set():
@@ -377,7 +390,9 @@ class Supervisor:
                         self.settings.query_port,
                         self.settings.a2s_timeout_seconds,
                     )
-                    a2s_ever_succeeded = True
+                    allow_log_fallback = False
+                    if not any(info.matches_app_id(app_id) for app_id in NOS_APP_IDS):
+                        raise A2SError(f"Unexpected A2S AppID {info.app_id}")
                     players = info.players
                     self.state.update(
                         players=players,
@@ -401,7 +416,7 @@ class Supervisor:
                 except (A2SError, OSError, socket.timeout) as exc:
                     self.state.update(a2s_ok=False, a2s_error=str(exc))
                     successful_zero_queries = 0
-                    if self.settings.allow_log_only_idle and not a2s_ever_succeeded:
+                    if allow_log_fallback:
                         log_player_count = self._log_player_count()
                         if log_player_count == 0 and idle_since is None:
                             idle_since = now
@@ -419,9 +434,7 @@ class Supervisor:
                     and (
                         successful_zero_queries
                         >= self.settings.idle_min_successful_queries
-                        or (
-                            self.settings.allow_log_only_idle and not a2s_ever_succeeded
-                        )
+                        or allow_log_fallback
                     )
                 ):
                     self.stop_server("idle timeout")

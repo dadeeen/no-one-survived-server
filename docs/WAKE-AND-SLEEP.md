@@ -38,7 +38,7 @@ The count is maintained per source IP, not globally. An attacker from one IP can
 The supervisor sends an A2S_INFO request to the local Steam query port. It starts an idle timer only after a successful response reporting zero players. Any of the following cancels the timer:
 
 - one or more players;
-- an A2S timeout or malformed response;
+- an A2S timeout, malformed response or reply from another game;
 - a server process exit;
 - manual shutdown.
 
@@ -66,6 +66,8 @@ Failed or interrupted updates leave a persistent marker. With `START_ON_UPDATE_F
 A failed heartbeat or process setup also triggers subprocess cleanup. If publishing the game PID fails, the supervisor stops the game while retaining the data lock; if stopping fails, it keeps the process reference and lock for another cleanup attempt. A failed output-thread start does not skip the subsequent Wine shutdown checks.
 
 Updates, preparation and the entire game lifetime share a data lock with `nos-backup` and `nos-restore`. Wake waits for maintenance; periodic updates are deferred while maintenance holds the lock. Do not delete `/data/.nos-maintenance.lock` while the container or a helper accesses the volume.
+
+During a retry delay you can back up, restore or cancel the pending start with `nosctl sleep`. The next start reapplies the configured settings and ports to restored INI files.
 
 Once `MAX_CRASH_RESTARTS` is exhausted, or with `RESTART_ON_CRASH=false`, the supervisor stays alive in `ERROR` and fails its health check. UDP and Docker's restart policy do not restart the game. `nosctl wake` or `SIGUSR1` explicitly retries with a fresh crash budget. A deliberate container restart also resets the budget.
 

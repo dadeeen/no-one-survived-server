@@ -7,13 +7,10 @@ on:
 
 permissions:
   contents: read
-  packages: write
-  attestations: write
-  id-token: write
 
 concurrency:
-  group: publish-${{ github.ref }}
-  cancel-in-progress: false
+  group: publish-container-releases
+  queue: max
 
 env:
   REGISTRY: ghcr.io
@@ -23,36 +20,15 @@ jobs:
   publish:
     # Docker 29.4.2 on Ubuntu 26.04 blocks 32-bit SteamCMD networking (moby/moby#52506).
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      publish_latest: ${{ steps.release.outputs.publish_latest }}
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Validate release ref
-        id: release
-        shell: bash
-        run: |
-          set -euo pipefail
-          publish_latest=false
-          if [[ "${GITHUB_REF_TYPE}" == tag ]]; then
-            release_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
-            if [[ ! "${GITHUB_REF_NAME}" =~ $release_pattern ]]; then
-              echo "Release tags must use valid vMAJOR.MINOR.PATCH SemVer with an optional pre-release suffix" >&2
-              exit 1
-            fi
-            if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
-              prerelease="${GITHUB_REF_NAME#*-}"
-              IFS='.' read -r -a identifiers <<<"$prerelease"
-              for identifier in "${identifiers[@]}"; do
-                if [[ "$identifier" =~ ^[0-9]+$ && "$identifier" != 0 && "$identifier" == 0* ]]; then
-                  echo "Numeric pre-release identifiers must not contain leading zeroes: $identifier" >&2
-                  exit 1
-                fi
-              done
-            else
-              publish_latest=true
-            fi
-          fi
-          echo "publish_latest=$publish_latest" >>"$GITHUB_OUTPUT"
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
@@ -64,27 +40,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Refuse to overwrite an existing release tag
+      - name: Check release tag and select advancing aliases
+        id: release
         if: github.ref_type == 'tag'
         shell: bash
         run: |
           set -euo pipefail
-          release_version="${GITHUB_REF_NAME#v}"
-          exact_image="${REGISTRY}/${IMAGE_NAME}:${release_version}"
-          set +e
-          manifest_output="$(docker manifest inspect "$exact_image" 2>&1)"
-          manifest_status=$?
-          set -e
-          if (( manifest_status == 0 )); then
-            echo "Refusing to overwrite existing release tag: $exact_image" >&2
-            exit 1
-          fi
-          if grep -Eqi 'manifest unknown|no such manifest|not found' <<<"$manifest_output"; then
-            exit 0
-          fi
-          echo "Unable to verify whether the release tag already exists: $exact_image" >&2
-          echo "$manifest_output" >&2
-          exit 1
+          bash scripts/check-release-tags.sh "$REGISTRY/$IMAGE_NAME" "$GITHUB_REF_NAME" >>"$GITHUB_OUTPUT"
 
       - name: Generate image metadata
         id: meta
@@ -95,9 +57,9 @@ jobs:
             latest=false
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ steps.release.outputs.publish_minor == 'true' }}
             type=sha,prefix=sha-
-            type=raw,value=latest,enable=${{ steps.release.outputs.publish_latest }}
+            type=raw,value=latest,enable=${{ steps.release.outputs.publish_latest == 'true' }}
 
       - name: Resolve and smoke-test release inputs
         id: pins
@@ -156,6 +118,7 @@ jobs:
       - name: Scan release candidate before publishing
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.77.0
           image-ref: nos-release-candidate:${{ github.sha }}
           format: json
           output: ${{ runner.temp }}/nos-release-vulnerabilities.json
@@ -186,40 +149,73 @@ jobs:
           provenance: mode=max
           sbom: true
 
-      - name: Attest image provenance
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          subject-digest: ${{ steps.build.outputs.digest }}
-          push-to-registry: true
-
       - name: Report published digest and resolved inputs
         run: |
           echo "digest=${{ steps.build.outputs.digest }}"
           echo "debian=${{ steps.pins.outputs.debian_image }}"
           echo "wine=${{ steps.pins.outputs.wine_package_version }}"
 
+  attest:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Attest image provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          subject-digest: ${{ needs.publish.outputs.digest }}
+          push-to-registry: true
+
   release:
     name: GitHub release
-    needs: publish
+    needs: [publish, attest]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      packages: read
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
+      PUBLISH_LATEST: ${{ needs.publish.outputs.publish_latest }}
+      PUBLISHED_DIGEST: ${{ needs.publish.outputs.digest }}
     steps:
+      - name: Log in to read the current registry tag
+        if: needs.publish.outputs.publish_latest == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Publish GitHub release
         shell: bash
         run: |
           set -euo pipefail
-          release_flags=()
+          # A retried release job can follow a newer, completed publication.
+          if [[ "$PUBLISH_LATEST" == true ]]; then
+            current=$(docker buildx imagetools inspect "$REGISTRY/$IMAGE_NAME:latest" --format '{{.Manifest.Digest}}')
+            [[ "$current" =~ ^sha256:[0-9a-f]{64}$ ]]
+            [[ "$current" == "$PUBLISHED_DIGEST" ]] || PUBLISH_LATEST=false
+          fi
+          release_flags=("--latest=$PUBLISH_LATEST")
           if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
             release_flags+=(--prerelease)
           fi
           gh release create "${GITHUB_REF_NAME}" \
             --verify-tag \
-            --generate-notes \
+            --notes "[Changelog]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/CHANGELOG.md)" \
             --title "No One Survived Server ${GITHUB_REF_NAME}" \
             "${release_flags[@]}"

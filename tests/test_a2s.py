@@ -82,6 +82,14 @@ class A2STests(unittest.TestCase):
         info = parse_info_response(fixture_with_game_id(2329680))
         self.assertEqual(info.app_id, 2329680)
         self.assertEqual(info.game_id, 2329680)
+        self.assertTrue(info.matches_app_id(2329680))
+        self.assertFalse(info.matches_app_id(2329680 + (1 << 16)))
+
+    def test_legacy_response_matches_only_the_available_app_id_bits(self) -> None:
+        info = parse_info_response(fixture())
+        self.assertIsNone(info.game_id)
+        self.assertTrue(info.matches_app_id(1963370))
+        self.assertFalse(info.matches_app_id(2329680))
 
     def test_rejects_invalid_header(self) -> None:
         with self.assertRaises(A2SError):

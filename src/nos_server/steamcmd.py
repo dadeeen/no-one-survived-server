@@ -43,20 +43,50 @@ def _copy_contents(source: Path, destination: Path) -> None:
 def ensure_saved_link(settings: Settings) -> None:
     target = settings.server_saved_path
     settings.saved_dir.mkdir(parents=True, exist_ok=True)
+    saved = settings.saved_dir.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
-    if target.is_symlink() and target.resolve() == settings.saved_dir.resolve():
+    if target.is_symlink() and target.resolve() == saved:
         return
     if target.exists() or target.is_symlink():
         if target.is_dir() and not target.is_symlink():
-            if not any(settings.saved_dir.iterdir()):
+            # mountinfo also identifies bind mounts on the same filesystem.
+            # A recursive removal of a mounted source would erase its contents.
+            def mountinfo_name(path: Path) -> bytes:
+                return (
+                    os.fsencode(path)
+                    .replace(b"\\", b"\\134")
+                    .replace(b" ", b"\\040")
+                    .replace(b"\t", b"\\011")
+                    .replace(b"\n", b"\\012")
+                )
+
+            source_name = mountinfo_name(target.resolve())
+            with Path("/proc/self/mountinfo").open("rb") as mounts:
+                mountpoints = {line.split(b" ")[4] for line in mounts}
+            if any(
+                item == source_name or item.startswith(source_name + b"/")
+                for item in mountpoints
+            ):
+                raise UpdateError(
+                    f"Cannot migrate {target}: the server save tree contains a mount "
+                    "point. Unmount it before replacing the directory with a link."
+                )
+            if not any(target.iterdir()):
+                target.rmdir()
+            elif not any(saved.iterdir()):
+                if mountinfo_name(saved) in mountpoints:
+                    raise UpdateError(
+                        f"Cannot migrate saves into {saved}: SAVED_DIR is a mount "
+                        "point. Mount its parent and use a subdirectory for SAVED_DIR."
+                    )
                 # Publish only a complete copy. A failed copy must leave the
                 # persistent destination empty so the next attempt can retry.
                 with tempfile.TemporaryDirectory(
-                    prefix=".saved-migration-", dir=settings.saved_dir.parent
+                    prefix=".saved-migration-", dir=saved.parent
                 ) as temporary:
                     staged = Path(temporary) / "saved"
                     _copy_contents(target, staged)
-                    staged.replace(settings.saved_dir)
+                    staged.replace(saved)
                 shutil.rmtree(target)
             else:
                 settings.state_dir.mkdir(parents=True, exist_ok=True)

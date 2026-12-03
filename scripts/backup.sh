@@ -34,6 +34,7 @@ backup_root="$(realpath -m -- "$BACKUP_DIR")"
 case "$backup_root" in
   "$saved_root"|"$saved_root"/*) echo "BACKUP_DIR must not be inside SAVED_DIR" >&2; exit 2 ;;
 esac
+BACKUP_DIR="$backup_root"
 exec 9>"$data_root/.nos-maintenance.lock"
 flock -n 9 || { echo "data is busy; put the game to sleep and retry after maintenance" >&2; exit 1; }
 # Validate again after acquiring the lock: a restore may have swapped the tree.
@@ -54,13 +55,29 @@ chmod 0600 "$temporary"
 ln -- "$temporary" "$archive"
 rm -- "$temporary"
 trap - EXIT
-printf 'Created %s\n' "$archive"
 if (( KEEP_BACKUPS > 0 )); then
-  mapfile -d '' -t old < <(
-    find "$BACKUP_DIR" -maxdepth 1 -type f -name 'saved-*.tar.gz' -printf '%T@\t%p\0' \
-      | sort -z -nr -k1,1 \
-      | tail -z -n "+$((KEEP_BACKUPS + 1))" \
-      | cut -z -f2-
-  )
-  ((${#old[@]} == 0)) || rm -f -- "${old[@]}"
+  python3 - "$archive" "$KEEP_BACKUPS" <<'PY'
+import os
+import sys
+from pathlib import Path
+
+archive = Path(sys.argv[1])
+keep_previous = int(sys.argv[2]) - 1
+previous = []
+try:
+    with os.scandir(archive.parent) as entries:
+        for entry in entries:
+            if entry.name == archive.name or not (
+                entry.name.startswith("saved-") and entry.name.endswith(".tar.gz")
+            ):
+                continue
+            if entry.is_file(follow_symlinks=False):
+                previous.append((entry.stat(follow_symlinks=False).st_mtime_ns, entry.name))
+    previous.sort(reverse=True)
+    for _, name in previous[keep_previous:]:
+        (archive.parent / name).unlink()
+except OSError as exc:
+    raise SystemExit(f"Created {archive}, but backup retention failed: {exc}")
+PY
 fi
+printf 'Created %s\n' "$archive"
