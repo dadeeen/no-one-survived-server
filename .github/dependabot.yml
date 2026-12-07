@@ -4,6 +4,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: monday
+      time: "07:47"
+      timezone: Europe/Berlin
     open-pull-requests-limit: 3
     groups:
       github-actions-routine:
@@ -17,6 +20,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: monday
+      time: "07:43"
+      timezone: Europe/Berlin
     open-pull-requests-limit: 3
     groups:
       docker-routine:
@@ -30,6 +36,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: monday
+      time: "07:53"
+      timezone: Europe/Berlin
     open-pull-requests-limit: 3
     groups:
       python-routine:
