@@ -4,6 +4,10 @@ All notable changes to this project will be documented here.
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-08
+
+- Rebuild the server image with current Debian security updates. CI now builds without cached layers before scanning the image.
+
 ## [0.1.6] - 2026-12-03
 
 - Restored saves use the configured server settings on the next wake. Idle detection ignores replies from other games.
