@@ -31,6 +31,10 @@ case "$saved_root" in
 esac
 SAVED_DIR="$saved_root"
 backup_root="$(realpath -m -- "$BACKUP_DIR")"
+wine_root="$(realpath -m -- "${WINEPREFIX:-$data_root/wine}")"
+case "$backup_root" in
+  "$wine_root"|"$wine_root"/*) echo "BACKUP_DIR must not be inside WINEPREFIX" >&2; exit 2 ;;
+esac
 case "$backup_root" in
   "$saved_root"|"$saved_root"/*) echo "BACKUP_DIR must not be inside SAVED_DIR" >&2; exit 2 ;;
 esac

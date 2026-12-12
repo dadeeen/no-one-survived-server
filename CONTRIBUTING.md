@@ -2,24 +2,16 @@
 
 ## English
 
-Keep changes small, focused and testable. Commit the intended change before running the routine Linux-based CI suite from PowerShell:
+Describe the problem and how to reproduce it. For changes to wake, sleep, process handling or deployment defaults, include a regression test. Keep the English and German guides in sync.
 
-```powershell
-pwsh -NoProfile -File ./scripts/run-local-ci.ps1
-```
+Run `make check` on Linux with Python 3.13 to test your working tree. The [Docker checks](docs/LOCAL-CI.md) use the last commit. For changes to Wine, SteamCMD or the server lifecycle, mention whether you also ran `-FullRuntime`.
 
-The script tests committed `HEAD` in an isolated worktree. Use `-NoCache` for release candidates. Changes affecting Wine, SteamCMD, wake/sleep, ports or process lifecycle should also be tested with `-FullRuntime` when the required download time and bandwidth are available. The complete procedure is documented in [Local CI](docs/LOCAL-CI.md).
-
-Do not commit game files, saves, passwords, Steam credentials, temporary CI data or generated Wine prefixes. Changes to wake/sleep behavior, lifecycle handling or deployment defaults must include regression tests and update both English and German documentation.
+Keep passwords, Steam credentials, game files, saves, Wine prefixes and test output out of commits. Remove private details from logs before sharing them.
 
 ## Deutsch
 
-Änderungen klein, fokussiert und testbar halten. Die beabsichtigte Änderung vor der regulären Linux-basierten CI-Suite committen und diese anschließend aus PowerShell starten:
+Beschreibe das Problem und wie es sich nachstellen lässt. Ergänze bei Änderungen am Aufwecken, Einschlafen, an der Prozesssteuerung oder den Standardwerten einen Regressionstest. Halte die deutsche und die englische Anleitung auf demselben Stand.
 
-```powershell
-pwsh -NoProfile -File ./scripts/run-local-ci.ps1
-```
+Mit `make check` unter Linux und Python 3.13 prüfst du dein Arbeitsverzeichnis. Die [Docker-Tests](docs/LOCAL-CI.de.md) verwenden den letzten Commit. Erwähne bei Änderungen an Wine, SteamCMD oder dem Serverbetrieb, ob du auch `-FullRuntime` ausgeführt hast.
 
-Das Skript testet den committeten Stand `HEAD` in einem isolierten Worktree. Für Release-Kandidaten `-NoCache` verwenden. Änderungen an Wine, SteamCMD, Wake/Sleep, Ports oder Prozesslebenszyklus sollten zusätzlich mit `-FullRuntime` geprüft werden, sofern Downloadzeit und Datenvolumen verfügbar sind. Der vollständige Ablauf steht unter [Lokale CI](docs/LOCAL-CI.de.md).
-
-Keine Spielbinärdateien, Spielstände, Passwörter, Steam-Zugangsdaten, temporären CI-Daten oder erzeugten Wine-Prefixe committen. Änderungen an Wake/Sleep, Lebenszyklus oder Deployment-Standards benötigen Regressionstests sowie aktualisierte englische und deutsche Dokumentation.
+Lass Passwörter, Steam-Zugangsdaten, Spieldateien, Spielstände, Wine-Prefixe und Testausgaben aus dem Commit. Entferne private Angaben aus Logs, bevor du sie teilst.

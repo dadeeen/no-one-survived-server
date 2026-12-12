@@ -33,7 +33,7 @@ jobs:
         run: |
           ruff format --check src tests
           ruff check src tests
-          mypy --strict src/nos_server
+          mypy --strict src
 
       - name: Python unit tests
         env:

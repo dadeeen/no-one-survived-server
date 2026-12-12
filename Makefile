@@ -10,7 +10,7 @@ lint:
 	ruff check src tests
 
 typecheck:
-	mypy --strict src/nos_server
+	mypy --strict src
 
 shell-check:
 	for script in docker-entrypoint.sh scripts/*.sh; do bash -n "$$script" || exit; done

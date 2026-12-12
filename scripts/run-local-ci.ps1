@@ -39,7 +39,7 @@ function Invoke-DockerScript {
 }
 
 function Get-FreeUdpPort {
-    $client = [System.Net.Sockets.UdpClient]::new(0)
+    $client = [System.Net.Sockets.UdpClient]::new([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Loopback, 0))
     try {
         return ([System.Net.IPEndPoint]$client.Client.LocalEndPoint).Port
     }
@@ -91,7 +91,8 @@ function Wait-ContainerState {
     param(
         [Parameter(Mandatory)] [string]$ContainerName,
         [Parameter(Mandatory)] [string[]]$AllowedStates,
-        [Parameter(Mandatory)] [int]$TimeoutSeconds
+        [Parameter(Mandatory)] [int]$TimeoutSeconds,
+        [string]$StopReason = ""
     )
 
     $deadline = [DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds)
@@ -124,13 +125,56 @@ function Wait-ContainerState {
                 }
             }
             elseif ($AllowedStates -contains [string]$status.state) {
-                return $status
+                if ($status.state -ne "SLEEPING") {
+                    return $status
+                }
+                $fields = $status.PSObject.Properties.Name
+                if (
+                    $fields -contains "wake_armed" -and $status.wake_armed -eq $true -and
+                    $fields -contains "wake_ports" -and ($status.wake_ports -join ",") -eq "7777,27015" -and
+                    $fields -contains "pid" -and $null -eq $status.pid -and
+                    (-not $StopReason -or ($fields -contains "stop_reason" -and $status.stop_reason -eq $StopReason))
+                ) {
+                    return $status
+                }
             }
         }
         Start-Sleep -Seconds 10
     }
     Write-ContainerDiagnostics -ContainerName $ContainerName
     throw "Timed out waiting for container state: $($AllowedStates -join ', ')"
+}
+
+function Start-IntegrationGame {
+    param([string]$ContainerName, [int]$Port)
+    Write-Host "Sending a UDP wake packet to host port $Port."
+    $udp = [System.Net.Sockets.UdpClient]::new([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Loopback, 0))
+    try {
+        [byte[]]$packet = [byte[]](0xff, 0xff, 0xff, 0xff) +
+            [Text.Encoding]::ASCII.GetBytes("TSource Engine Query`0")
+        [void]$udp.Send($packet, $packet.Length, "127.0.0.1", $Port)
+    }
+    finally {
+        $udp.Dispose()
+    }
+
+    $null = Wait-ContainerState -ContainerName $ContainerName -AllowedStates @("STARTING", "RUNNING", "IDLE") -TimeoutSeconds 300
+}
+
+function Wait-IntegrationA2S {
+    param([string]$ContainerName)
+
+    Write-Host "Waiting for a successful real A2S response."
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds(1200)
+    while ([DateTimeOffset]::UtcNow -lt $deadline) {
+        $status = Get-ContainerStatus -ContainerName $ContainerName
+        if ($null -ne $status -and $null -ne $status.pid -and $status.a2s_ok -eq $true) {
+            return
+        }
+        Start-Sleep -Seconds 10
+    }
+    Write-ContainerDiagnostics -ContainerName $ContainerName
+    throw "No successful A2S response was observed."
 }
 
 function Assert-ContainerSymlinkTarget {
@@ -200,7 +244,7 @@ chown -R nobody:nogroup /tmp/repo
 cd /tmp/repo
 ruff format --check src tests
 ruff check src tests
-mypy --strict src/nos_server
+mypy --strict src
 runuser -u nobody -- env PYTHONPATH=src python scripts/test-python.py
 python -m compileall -q src tests
 for script in docker-entrypoint.sh scripts/*.sh; do bash -n "$script" || exit; done
@@ -299,7 +343,8 @@ pip-audit -r requirements-dev.txt
             "-e", "UPDATE_RETRY_DELAY_SECONDS=30",
             "-e", "START_SERVER_ON_CONTAINER_START=false",
             "-e", "AUTO_SLEEP_ENABLED=true",
-            "-e", "IDLE_TIMEOUT_SECONDS=300",
+            "-e", "IDLE_TIMEOUT_SECONDS=60",
+            "-e", "IDLE_CHECK_INTERVAL_SECONDS=5",
             "-e", "MIN_UPTIME_SECONDS=0",
             "-e", "WAKE_SOURCE_POLICY=private",
             "-e", "WAKE_ALLOWED_NETWORKS=",
@@ -324,39 +369,17 @@ pip-audit -r requirements-dev.txt
             -Path "/data/server/WRSH/Saved" `
             -ExpectedTarget "/data/saved"
 
-        Write-Host "Sending a UDP wake packet to host port $queryPort."
-        $udp = [System.Net.Sockets.UdpClient]::new()
-        try {
-            [byte[]]$packet = [byte[]](0xff, 0xff, 0xff, 0xff) +
-                [Text.Encoding]::ASCII.GetBytes("TSource Engine Query`0")
-            [void]$udp.Send($packet, $packet.Length, "127.0.0.1", $queryPort)
-        }
-        finally {
-            $udp.Dispose()
-        }
-
-        $null = Wait-ContainerState -ContainerName $integrationContainer -AllowedStates @("STARTING", "RUNNING", "IDLE") -TimeoutSeconds 300
-
+        Start-IntegrationGame -ContainerName $integrationContainer -Port $queryPort
         if ($FullRuntime) {
-            Write-Host "Waiting for a successful real A2S response."
-            $deadline = [DateTimeOffset]::UtcNow.AddSeconds(1200)
-            $a2sOk = $false
-            while ([DateTimeOffset]::UtcNow -lt $deadline) {
-                $status = Get-ContainerStatus -ContainerName $integrationContainer
-                if ($null -ne $status -and $status.a2s_ok -eq $true) {
-                    $a2sOk = $true
-                    break
-                }
-                Start-Sleep -Seconds 10
-            }
-            if (-not $a2sOk) {
-                Write-ContainerDiagnostics -ContainerName $integrationContainer
-                throw "No successful A2S response was observed."
-            }
+            Wait-IntegrationA2S -ContainerName $integrationContainer
+            Write-Host "Waiting for idle sleep and both UDP listeners."
+            $null = Wait-ContainerState -ContainerName $integrationContainer -AllowedStates @("SLEEPING") -TimeoutSeconds 300 -StopReason "idle timeout"
+            Start-IntegrationGame -ContainerName $integrationContainer -Port $gamePort
+            Wait-IntegrationA2S -ContainerName $integrationContainer
         }
 
         Invoke-Native docker @("exec", $integrationContainer, "nosctl", "sleep")
-        $null = Wait-ContainerState -ContainerName $integrationContainer -AllowedStates @("SLEEPING") -TimeoutSeconds 180
+        $null = Wait-ContainerState -ContainerName $integrationContainer -AllowedStates @("SLEEPING") -TimeoutSeconds 180 -StopReason "manual sleep request"
         Invoke-Native docker @(
             "exec", $integrationContainer, "test", "-d", "/data/saved"
         )

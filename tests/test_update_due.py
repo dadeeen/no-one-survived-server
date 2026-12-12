@@ -129,7 +129,7 @@ class UpdateDueTests(unittest.TestCase):
         ):
             settings = Settings.from_env()
             with patch(
-                "nos_server.steamcmd._update_server",
+                "game_supervisor.steamcmd._update_server",
                 side_effect=OSError("cannot start SteamCMD"),
             ):
                 with self.assertRaisesRegex(UpdateError, "cannot start SteamCMD"):

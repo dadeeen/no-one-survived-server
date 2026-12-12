@@ -78,6 +78,7 @@ fi
 grep -q 'Unknown TZ value' "$tmp/timezone.out"
 
 chown nos:nos "$tmp"
+gosu nos:nos python3 -B -c 'import nos_server.supervisor'
 install -d -m 0700 -o nos -g nos "$tmp/home" "$tmp/xdg" "$tmp/wine"
 cp -a /opt/steamcmd-bootstrap "$tmp/steamcmd"
 chown -R nos:nos "$tmp/steamcmd"

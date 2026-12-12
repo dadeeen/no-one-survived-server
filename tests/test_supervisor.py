@@ -4,13 +4,13 @@ import os
 import signal
 import socket
 import tempfile
-import threading
 import time
 import unittest
 from typing import Any
 from unittest.mock import patch
 
-from nos_server.a2s import A2SError, ServerInfo
+from game_supervisor.a2s import A2SError, ServerInfo
+from nos_server.server_process import ServerProcess
 from nos_server.settings import Settings
 from nos_server.steamcmd import UpdateError
 from nos_server.supervisor import Supervisor
@@ -38,21 +38,6 @@ class FakeState:
         }
 
 
-class FakeServer:
-    def __init__(self) -> None:
-        self.ready = threading.Event()
-        self.ready.set()
-
-    def poll(self) -> int | None:
-        return None
-
-    def stop(self) -> int:
-        return 0
-
-    def close(self) -> None:
-        return None
-
-
 class SupervisorTests(unittest.TestCase):
     def test_signals_use_same_idempotency_as_control_commands(self) -> None:
         with (
@@ -66,7 +51,7 @@ class SupervisorTests(unittest.TestCase):
             supervisor = Supervisor(Settings.from_env())
             state = FakeState()
             supervisor.state = state  # type: ignore[assignment]
-            with patch("nos_server.supervisor.signal.signal") as register:
+            with patch("game_supervisor.supervisor.signal.signal") as register:
                 supervisor.install_signal_handlers()
             handlers = {call.args[0]: call.args[1] for call in register.call_args_list}
 
@@ -143,9 +128,9 @@ class SupervisorTests(unittest.TestCase):
 
             with (
                 patch.object(supervisor, "perform_update", side_effect=update),
-                patch("nos_server.supervisor.ensure_saved_link"),
-                patch("nos_server.supervisor.apply_configuration"),
-                patch("nos_server.supervisor.ServerProcess") as server_process,
+                patch("nos_server.game.ensure_saved_link"),
+                patch("nos_server.game.apply_configuration"),
+                patch("nos_server.game.ServerProcess") as server_process,
             ):
                 server_process.return_value.start.return_value = 123
                 started = supervisor.start_server("manual")
@@ -170,7 +155,8 @@ class SupervisorTests(unittest.TestCase):
             ),
         ):
             supervisor = Supervisor(Settings.from_env())
-            supervisor.server = FakeServer()  # type: ignore[assignment]
+            supervisor.server = ServerProcess(Settings.from_env())
+            supervisor.server.ready.set()
             supervisor.sleep_event.set()
             self.assertEqual(supervisor.monitor_server(), "sleep")
             self.assertFalse(supervisor.sleep_event.is_set())
@@ -300,14 +286,14 @@ class SupervisorTests(unittest.TestCase):
                 supervisor.shutdown_event.set()
 
             with (
-                patch("nos_server.supervisor.update_due", return_value=True),
+                patch("nos_server.game.update_due", return_value=True),
                 patch.object(
                     supervisor,
                     "perform_update",
                     side_effect=UpdateError("Steam unavailable"),
                 ),
                 patch(
-                    "nos_server.supervisor.WakeListener.wait",
+                    "game_supervisor.supervisor.WakeListener.wait",
                     side_effect=stop_after_wait,
                 ),
             ):
@@ -353,12 +339,12 @@ class SupervisorTests(unittest.TestCase):
                 supervisor.shutdown_event.set()
 
             with (
-                patch("nos_server.supervisor.update_due", return_value=True),
+                patch("nos_server.game.update_due", return_value=True),
                 patch.object(supervisor, "perform_update", side_effect=update),
-                patch("nos_server.supervisor.ensure_saved_link"),
-                patch("nos_server.supervisor.apply_configuration"),
+                patch("nos_server.game.ensure_saved_link"),
+                patch("nos_server.game.apply_configuration"),
                 patch(
-                    "nos_server.supervisor.WakeListener.wait",
+                    "game_supervisor.supervisor.WakeListener.wait",
                     side_effect=stop_after_wait,
                 ),
             ):
@@ -413,7 +399,8 @@ class SupervisorTests(unittest.TestCase):
             supervisor = Supervisor(Settings.from_env())
             state = FakeState()
             supervisor.state = state  # type: ignore[assignment]
-            supervisor.server = FakeServer()  # type: ignore[assignment]
+            supervisor.server = ServerProcess(Settings.from_env())
+            supervisor.server.ready.set()
             sleep_calls = 0
 
             def stop_after_second_loop(_seconds: float) -> None:
@@ -426,9 +413,11 @@ class SupervisorTests(unittest.TestCase):
                 1, "Test", "Map01", "WRSH", "NoS", 1963370, 0, 8, 0, 1963370
             )
             with (
-                patch("nos_server.supervisor.query_info", return_value=info) as query,
                 patch(
-                    "nos_server.supervisor.time.sleep",
+                    "nos_server.server_process.query_info", return_value=info
+                ) as query,
+                patch(
+                    "game_supervisor.supervisor.time.sleep",
                     side_effect=stop_after_second_loop,
                 ),
             ):
@@ -438,6 +427,58 @@ class SupervisorTests(unittest.TestCase):
         idle_index = state.states.index("IDLE")
         self.assertNotIn("RUNNING", state.states[idle_index + 1 :])
         self.assertIsNone(state.values.get("a2s_error"))
+
+    def test_unconfirmed_empty_log_does_not_hide_readiness_or_timeout(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(
+                os.environ,
+                {
+                    "DATA_DIR": directory,
+                    "RUNTIME_DIR": f"{directory}/runtime",
+                    "ALLOW_LOG_ONLY_IDLE": "true",
+                    "AUTO_SLEEP_ENABLED": "false",
+                    "SERVER_READY_TIMEOUT_SECONDS": "30",
+                },
+                clear=True,
+            ),
+        ):
+            for ready in (True, False):
+                with self.subTest(ready=ready):
+                    supervisor = Supervisor(Settings.from_env())
+                    supervisor.state.set_state("STARTING")
+                    server = ServerProcess(Settings.from_env())
+                    supervisor.server = server
+                    now = 0
+
+                    def tick(seconds):
+                        nonlocal now
+                        if now == 0:
+                            if ready:
+                                server.ready.set()
+                            now = 1 if ready else 30
+                            return
+                        status = supervisor.state.snapshot()
+                        self.assertEqual(status["state"], "RUNNING")
+                        self.assertEqual(status["ready"], ready)
+                        self.assertEqual(status["readiness_timeout"], not ready)
+                        self.assertIsNone(status["players"])
+                        supervisor.shutdown_event.set()
+
+                    with (
+                        patch(
+                            "nos_server.server_process.query_info",
+                            side_effect=A2SError("timeout"),
+                        ),
+                        patch(
+                            "game_supervisor.supervisor.time.monotonic",
+                            side_effect=lambda: now,
+                        ),
+                        patch(
+                            "game_supervisor.supervisor.time.sleep", side_effect=tick
+                        ),
+                    ):
+                        self.assertEqual(supervisor.monitor_server(), "shutdown")
 
     def test_foreign_a2s_app_disables_idle_and_log_fallback(self) -> None:
         with (
@@ -458,7 +499,8 @@ class SupervisorTests(unittest.TestCase):
             supervisor = Supervisor(Settings.from_env())
             state = FakeState()
             supervisor.state = state  # type: ignore[assignment]
-            supervisor.server = FakeServer()  # type: ignore[assignment]
+            supervisor.server = ServerProcess(Settings.from_env())
+            supervisor.server.ready.set()
             now = 0.0
             observed_errors = []
 
@@ -474,7 +516,7 @@ class SupervisorTests(unittest.TestCase):
             )
             with (
                 patch(
-                    "nos_server.supervisor.query_info",
+                    "nos_server.server_process.query_info",
                     side_effect=[
                         foreign,
                         foreign,
@@ -482,8 +524,10 @@ class SupervisorTests(unittest.TestCase):
                         A2SError("timeout"),
                     ],
                 ),
-                patch("nos_server.supervisor.time.monotonic", side_effect=lambda: now),
-                patch("nos_server.supervisor.time.sleep", side_effect=tick),
+                patch(
+                    "game_supervisor.supervisor.time.monotonic", side_effect=lambda: now
+                ),
+                patch("game_supervisor.supervisor.time.sleep", side_effect=tick),
             ):
                 self.assertEqual(supervisor.monitor_server(), "shutdown")
             self.assertEqual(observed_errors[:2], ["Unexpected A2S AppID 730"] * 2)

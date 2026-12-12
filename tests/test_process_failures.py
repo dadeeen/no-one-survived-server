@@ -10,7 +10,10 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from nos_server import steamcmd, wine
+from game_supervisor import steamcmd as steam_runtime, wine
+from game_supervisor.game import UpdateError
+from game_supervisor.operations import OperationCancelled
+from nos_server import steamcmd
 from nos_server.settings import Settings
 
 
@@ -30,7 +33,7 @@ class PreparationFailureTests(unittest.TestCase):
         (self.settings.steamcmd_dir / "steamcmd.sh").touch()
 
     def check_failure(self, operation: str, failure: str) -> None:
-        module = steamcmd if operation == "steamcmd" else wine
+        module = steam_runtime if operation == "steamcmd" else wine
         output_seen = threading.Event()
         owner = threading.current_thread()
         error = OSError("status storage unavailable")
@@ -103,7 +106,9 @@ class PreparationFailureTests(unittest.TestCase):
                     if operation == "steamcmd":
                         steamcmd.update_server(self.settings, heartbeat=heartbeat)
                     else:
-                        wine.prepare_wine_prefix(self.settings, heartbeat=heartbeat)
+                        wine.prepare_wine_prefix(
+                            self.settings.wine, heartbeat=heartbeat
+                        )
                 if failure != "missing pipe":
                     if operation == "steamcmd":
                         self.assertIs(caught.exception.__cause__, error)
@@ -164,7 +169,7 @@ class PreparationFailureTests(unittest.TestCase):
 
 class GameStartFailureTests(unittest.TestCase):
     def setUp(self) -> None:
-        from nos_server.maintenance import DataLock
+        from game_supervisor.maintenance import DataLock
         from nos_server.supervisor import Supervisor
 
         temporary = tempfile.TemporaryDirectory()
@@ -181,15 +186,13 @@ class GameStartFailureTests(unittest.TestCase):
         ):
             self.supervisor = Supervisor(Settings.from_env())
         self.supervisor.prepared = True
-        self.other = DataLock(directory)
+        self.other = DataLock(directory / ".nos-maintenance.lock")
         self.addCleanup(self.other.release)
         self.addCleanup(self.supervisor.data_lock.release)
         self.server = MagicMock()
         self.server.start.return_value = 123
         self.server.stop.side_effect = self.stop_while_locked
-        server_class = patch(
-            "nos_server.supervisor.ServerProcess", return_value=self.server
-        )
+        server_class = patch("nos_server.game.ServerProcess", return_value=self.server)
         server_class.start()
         self.addCleanup(server_class.stop)
 
@@ -238,6 +241,25 @@ class GameStartFailureTests(unittest.TestCase):
         self.server.stop.side_effect = self.stop_while_locked
         self.supervisor.stop_server("retry")
         self.assertTrue(self.other.try_acquire())
+
+    def test_incomplete_cleanup_prevents_recoverable_start_failure(self) -> None:
+        for error in (UpdateError, OperationCancelled):
+            with self.subTest(error=error):
+
+                def fail_start():
+                    self.supervisor.sleep_event.set()
+                    raise error("interrupted during launch")
+
+                self.server.start.side_effect = fail_start
+                self.server.stop.side_effect = RuntimeError("game still running")
+                with patch.object(self.supervisor.shutdown_event, "wait"):
+                    with self.assertRaisesRegex(RuntimeError, "cleanup failed"):
+                        self.supervisor.start_server()
+                self.assertIs(self.supervisor.server, self.server)
+                self.assertFalse(self.other.try_acquire())
+                self.supervisor.sleep_event.clear()
+                self.server.stop.side_effect = self.stop_while_locked
+                self.supervisor.stop_server("retry")
 
     def test_failed_start_with_successful_cleanup_releases_lock(self) -> None:
         self.server.start.side_effect = OSError("spawn failed")

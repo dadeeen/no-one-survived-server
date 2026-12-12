@@ -2,18 +2,16 @@
 
 [Deutsch](NETWORKING.de.md) · [Back to README](../README.md)
 
-The container is network-neutral. It can be used in a LAN, through a routed VPN, or on publicly reachable UDP ports. The network topology only changes routing, firewall rules and which sources may wake a sleeping server.
+For a game on your home network, connect to the Docker host's LAN address. You can usually use the same address over a routed VPN. If automatic discovery misses the server, try connecting directly or adding a Steam favorite.
 
 ## Required ports
-
-The bundled Compose file uses the same interpolation source for `GAME_PORT` and `QUERY_PORT` in both published ports and the container environment. Shell or `--env-file` overrides therefore change both together. Other runtime settings are still loaded from `.env`.
 
 | Purpose | Protocol | Default |
 |---|---|---:|
 | Game traffic and wake | UDP | 7777 |
 | Steam query, player count and wake | UDP | 27015 |
 
-Publish the same host and container port numbers:
+Use the same port numbers on the host and in the container. Compose applies `GAME_PORT` and `QUERY_PORT` to both, including overrides from the shell or `--env-file`. The container reads the remaining game settings from `.env`.
 
 ```yaml
 ports:
@@ -23,16 +21,14 @@ ports:
 
 Allow both UDP ports in the host, LXC/VM and upstream firewall from the networks that should connect. This project does not require a TCP port.
 
-## Simple and safe default
-
-The default is:
+## Which networks can wake the server?
 
 ```env
 WAKE_SOURCE_POLICY=private
 WAKE_ALLOWED_NETWORKS=
 ```
 
-`private` accepts wake packets from these IPv4 ranges:
+With `private`, the listener accepts the following IPv4 ranges.
 
 - `10.0.0.0/8`
 - `172.16.0.0/12`
@@ -93,9 +89,9 @@ The default `private` policy accepts the wake packet. The first packet only star
 docker exec no-one-survived nosctl status
 ```
 
-## Routed VPNs: WireGuard, Tailscale and similar
+## Routed VPNs
 
-A routed VPN can reach the same private server address. Requirements:
+When using WireGuard or Tailscale, check the following points.
 
 - client and server networks do not overlap;
 - a route exists to the server subnet and back to the client subnet;
@@ -125,20 +121,11 @@ DS-Lite and CGNAT normally prevent unsolicited inbound public IPv4 port forwardi
 - outbound-established overlay networks such as Tailscale;
 - a VPN or relay hosted on a publicly reachable VPS.
 
-This image does not provide a relay or bypass DS-Lite. The current wake listener and source filtering are IPv4-only; native public IPv6 wake is not promised by this release.
+The wake listener supports IPv4. The image doesn't include a relay.
 
-## Wake policy is not a firewall
+## Access to the running game
 
-`WAKE_SOURCE_POLICY` controls only whether a packet may start a sleeping game process. It does **not** decide who can join after the server is running.
-
-Actual access is controlled by:
-
-- router and firewall rules;
-- Docker port bindings;
-- VPN routing and ACLs;
-- the game server password.
-
-A source denied by the wake policy may still connect later if another user started the server and the network/firewall allows it.
+`WAKE_SOURCE_POLICY` only applies during sleep. Once someone wakes the server, other clients can reach the running game. Limit access through port bindings, router and firewall rules, VPN permissions and the server password.
 
 ## Verify the observed source address
 
@@ -158,7 +145,4 @@ docker port no-one-survived
 docker logs --tail 200 no-one-survived
 ```
 
-Expected port ownership:
-
-- `SLEEPING`: the Python wake listener owns the selected ports;
-- `RUNNING` or `IDLE`: Wine/WRSH owns the ports.
+With `SLEEPING` and `wake_armed=true`, the Python process listens on the selected ports. Wine and `WRSHServer.exe` take over while the game runs. Depending on the Docker network, `ss` on the host may show only the port forward or no separate process at all.

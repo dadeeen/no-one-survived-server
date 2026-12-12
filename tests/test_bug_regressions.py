@@ -31,10 +31,10 @@ class BugRegressionTests(unittest.TestCase):
             settings = Settings.from_env()
             with (
                 patch(
-                    "nos_server.steamcmd._update_server",
+                    "game_supervisor.steamcmd._update_server",
                     side_effect=UpdateError("Steam unavailable"),
                 ),
-                patch("nos_server.steamcmd.time.time", return_value=2000.0),
+                patch("game_supervisor.steamcmd.time.time", return_value=2000.0),
             ):
                 with self.assertRaises(UpdateError):
                     update_server(settings)
@@ -67,7 +67,7 @@ class BugRegressionTests(unittest.TestCase):
 
             with (
                 patch.object(supervisor, "prepare", side_effect=prepare),
-                patch("nos_server.supervisor.ServerProcess") as server_process,
+                patch("nos_server.game.ServerProcess") as server_process,
             ):
                 started = supervisor.start_server("test wake")
 
@@ -145,11 +145,11 @@ class BugRegressionTests(unittest.TestCase):
             supervisor = Supervisor(Settings.from_env())
             old_server = MagicMock()
             current_server = MagicMock()
-            supervisor._activate_log_source(current_server)
+            supervisor._set_source(current_server)
             supervisor.state.update(log_players=0)
-            supervisor._log_activity(old_server, 1)
+            supervisor._publish(old_server, {"log_players": 1})
             stale_snapshot = supervisor.state.snapshot()
-            supervisor._log_activity(current_server, 2)
+            supervisor._publish(current_server, {"log_players": 2})
             current_snapshot = supervisor.state.snapshot()
 
         self.assertEqual(stale_snapshot["log_players"], 0)
@@ -190,7 +190,7 @@ class BugRegressionTests(unittest.TestCase):
                 patch.object(
                     supervisor, "prepare_initial", return_value=False
                 ) as prepare,
-                patch("nos_server.supervisor.ServerProcess") as server_process,
+                patch("nos_server.game.ServerProcess") as server_process,
             ):
                 result = supervisor.start_server("wake packet")
 
@@ -212,9 +212,8 @@ class BugRegressionTests(unittest.TestCase):
                 {"DATA_DIR": directory, "RUNTIME_DIR": f"{directory}/runtime"},
                 clear=True,
             ),
-            patch.object(
-                supervisor_module,
-                "StateStore",
+            patch(
+                "game_supervisor.supervisor.StateStore",
                 side_effect=PermissionError("read-only runtime"),
             ),
             redirect_stderr(error),

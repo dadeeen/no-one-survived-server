@@ -2,102 +2,59 @@
 
 [English](TROUBLESHOOTING.md) · [Zurück zur README](../README.de.md)
 
-## Container ist gesund, aber der Server nicht sichtbar
-
-Ausführen:
+Für die meisten Fälle reichen der aktuelle Status und die letzten Logzeilen.
 
 ```bash
 docker exec no-one-survived nosctl status
+docker logs --tail 100 no-one-survived
 ```
 
-`SLEEPING` gilt absichtlich als gesund. Query/Direktverbindung auslösen oder `nosctl wake` verwenden. Auf `RUNNING` beziehungsweise `IDLE` warten und dann die Clientverbindung erneut versuchen.
+## Der Container ist gesund, aber der Server ist unsichtbar
 
-## Ein Paket weckt den Server nicht
+`SLEEPING` ist ein normaler Zustand. Starte das Spiel mit `docker exec no-one-survived nosctl wake`. Warte auf `RUNNING` oder `IDLE` und versuche die Verbindung erneut.
 
-Prüfen:
+## Manuelles Wecken klappt, ein Verbindungsversuch aber nicht
 
-- UDP und nicht TCP ist veröffentlicht;
-- `WAKE_ON_GAME_PORT` oder `WAKE_ON_QUERY_PORT` ist aktiviert;
-- Quelladresse wird von `WAKE_SOURCE_POLICY` akzeptiert;
-- bei `allowlist` enthält `WAKE_ALLOWED_NETWORKS` das beobachtete Quellnetz;
-- `WAKE_PACKET_COUNT` ist nicht höher als die Zahl der Versuche;
-- Firewall lässt das Paket zu;
-- der Container und nicht nur der Gameserverprozess läuft.
+1. Prüfe bei `SLEEPING` die Felder `wake_armed` und `wake_ports`. Kurz nach dem Stopp läuft eventuell noch die Wartezeit. Sind beide Wake-Ports deaktiviert, hilft nur manuelles Wecken.
+2. Vergleiche `docker port no-one-survived` mit `GAME_PORT` und `QUERY_PORT`. Beide brauchen UDP und passende Firewallregeln.
+3. Vergleiche die [erlaubten Quellnetze](NETWORKING.de.md#wake-quellrichtlinien) mit der IP, die nach NAT oder VPN im Container ankommt. Sende genügend Pakete für `WAKE_PACKET_COUNT`. Im Log erscheinen nur angenommene Anfragen.
 
-Akzeptierte Pakete erscheinen im Log. Abgewiesene Pakete werden zur Vermeidung von Log-Fluten absichtlich nicht protokolliert.
+## Der Server wacht gleich wieder auf
 
-## Server wacht direkt nach dem Einschlafen wieder auf
+Steam-Favoriten und Monitoring können den Query-Port regelmäßig abfragen. Die Zeile `[wake] Accepted wake packet` zeigt Quelle und Zielport. Teste eine längere Pause mit `WAKE_ARM_DELAY_SECONDS=15` oder erhöhe `WAKE_PACKET_COUNT` auf `2`.
 
-Erhöhen:
+## Der leere Server schläft nie ein
 
-```env
-WAKE_ARM_DELAY_SECONDS=15
-WAKE_PACKET_COUNT=2
-```
+Prüfe `players`, `a2s_ok`, `a2s_error` und `state_since`. Bei einem Abfragefehler beginnt die [Leerlaufzeit](WAKE-AND-SLEEP.de.md) von vorn. Kontrolliere die Adresse und den UDP-Port der A2S-Abfrage.
 
-`WAKE_SOURCE_POLICY=private` beibehalten oder eine strikte `allowlist` verwenden. Wiederholte Steam-Favoritenabfragen oder Monitoring-Systeme können Query-Pakete erzeugen.
+## SteamCMD meldet einen Fehler
 
-## Automatischer Schlaf tritt nie ein
+Prüfe die SteamCMD-Ausgabe, freien Speicherplatz und die Internetverbindung. Bei einer beschädigten Installation hilft oft ein Update mit `VALIDATE_ON_UPDATE=true`. Setze die Option danach zurück. `START_ON_UPDATE_FAILURE=true` erlaubt den Start mit vorhandenen Dateien, wenn ein Update scheitert. Die Erstinstallation muss erfolgreich sein.
 
-In `nosctl status` prüfen:
+## Wine startet nach einem Imagewechsel nicht
 
-- `players`;
-- `a2s_ok`;
-- `a2s_error`;
-- `state` und `state_since`.
+Mit `RESET_WINEPREFIX=true` erzeugt der Container den Prefix beim nächsten Start neu. Entferne die Option danach wieder. Die Spielstände liegen getrennt unter `/data/saved`.
 
-Die ausfallsichere Standardeinstellung schläft bei A2S-Fehlern nicht. Query-Port, Serverantwort und identische Host-/Containerportnummern kontrollieren. `ALLOW_LOG_ONLY_IDLE=true` ist möglich, kann bei geänderten Logformaten aber unsicher sein.
-
-## SteamCMD-Update schlägt fehl
-
-Die Erstinstallation benötigt Internetzugriff und ausreichend Speicherplatz. Vollständige SteamCMD-Ausgabe prüfen. Nur bei einer bereits vorhandenen Installation erlaubt `START_ON_UPDATE_FAILURE=true` den Start mit alten Dateien. Ein dauerhaft defektes Erstsetup darf damit nicht verdeckt werden.
-
-Reparaturmodus:
-
-```env
-VALIDATE_ON_UPDATE=true
-```
-
-Nach erfolgreicher Validierung wieder auf `false` setzen.
-
-## Wine-Prefix-Probleme nach Imageupdate
-
-Einmalig setzen:
-
-```env
-RESET_WINEPREFIX=true
-```
-
-Container neu erzeugen und Variable anschließend entfernen. `/data/saved` liegt getrennt und wird nicht gelöscht.
-
-## Berechtigungsfehler
-
-Volume-Eigentümer und konfigurierte IDs prüfen:
+## Fehler bei den Dateirechten
 
 ```bash
-docker exec no-one-survived id
-docker exec no-one-survived ls -ld /data /data/saved
+docker exec no-one-survived id nos
+docker exec no-one-survived ls -ldn /data /data/saved
 ```
 
-`PUID`/`PGID` ändern oder passenden `/data/.ownership-*`-Marker entfernen und Container neu erzeugen, damit der Eigentümer erneut gesetzt wird.
+Vergleiche die numerischen IDs mit `PUID` und `PGID`. Wenn die IDs stimmen, aber die Dateien im Volume dem falschen Benutzer gehören, entferne den zugehörigen Marker `/data/.ownership-*` und erstelle den Container neu.
 
-## Serverprozess stürzt wiederholt ab
+## Das Spiel stürzt wiederholt ab
 
-Nach `MAX_CRASH_RESTARTS` wechselt der Supervisor in `ERROR`, der Healthcheck schlägt fehl. Einsammeln:
+Bei `recovery_required=true` wartet der Supervisor auf einen manuellen Start. Prüfe Spielupdates, Wine-Version, `Game.ini` und freien Arbeitsspeicher. Mit diesen Befehlen sicherst du das Containerlog und findest die Spiellogs.
 
 ```bash
-docker logs no-one-survived > nos-container.log
+docker logs no-one-survived > nos-container.log 2>&1
 docker exec no-one-survived find /data/saved/Logs -maxdepth 1 -type f -printf '%f\n'
 ```
 
-Spielupdates, Wine-Änderungen, ungültige `Game.ini`-Werte und freien Arbeitsspeicher prüfen. Das Neustartlimit nicht unbegrenzt erhöhen.
+Entferne private Angaben aus den Logs, bevor du sie weitergibst. Nach der Korrektur startet `nosctl wake` das Spiel erneut.
 
-## Erstinstallation hat einen Saved-Ordner verschoben
+## Es gibt zwei Saved-Ordner
 
-Hat SteamCMD einen echten serverseitigen `Saved`-Ordner angelegt, obwohl `/data/saved` bereits Daten enthält, verschiebt der Supervisor den Konflikt nach:
-
-```text
-/data/state/orphaned-server-saved-<timestamp>
-```
-
-Dadurch werden keine Daten still überschrieben. Vor dem Löschen manuell vergleichen.
+Enthält `/data/saved` bereits Daten, legt der Supervisor einen zusätzlichen echten `WRSH/Saved`-Ordner unter `/data/state/orphaned-server-saved-<suffix>` ab. Vergleiche die Spielstände und [sichere sie](BACKUP-RESTORE.de.md), bevor du etwas löschst.

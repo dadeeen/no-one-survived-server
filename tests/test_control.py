@@ -13,8 +13,8 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from nos_server import nosctl
-from nos_server import control as control_module
-from nos_server.control import ControlServer
+from game_supervisor import control as control_module
+from game_supervisor.control import ControlServer
 
 
 class ControlServerTests(unittest.TestCase):

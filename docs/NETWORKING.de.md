@@ -2,7 +2,7 @@
 
 [English](NETWORKING.md) · [Zurück zur README](../README.de.md)
 
-Der Container ist netzwerkneutral. Er kann im LAN, über ein geroutetes VPN oder über öffentlich erreichbare UDP-Ports verwendet werden. Die Netzstruktur beeinflusst nur Routing, Firewallregeln und die Frage, welche Quellen einen schlafenden Server wecken dürfen.
+Für eine Runde im Heimnetz reicht die LAN-Adresse des Docker-Hosts. Wer über ein VPN spielt, kann meist dieselbe Adresse verwenden. Die automatische Serversuche erreicht geroutete Netze oft nicht. Probiere dann die Direktverbindung oder einen Steam-Favoriten.
 
 ## Erforderliche Ports
 
@@ -11,9 +11,7 @@ Der Container ist netzwerkneutral. Er kann im LAN, über ein geroutetes VPN oder
 | Spielverkehr und Wake | UDP | 7777 |
 | Steam-Query, Spielerzahl und Wake | UDP | 27015 |
 
-Host- und Containerports sollten identisch veröffentlicht werden:
-
-Die mitgelieferte Compose-Datei übergibt `GAME_PORT` und `QUERY_PORT` aus derselben Variablenauflösung sowohl an die Portfreigaben als auch an den Container. Überschreibungen aus der Shell oder über `--env-file` ändern dadurch beide Seiten gemeinsam. Die übrige Laufzeitkonfiguration wird weiterhin aus `.env` geladen.
+Verwende auf dem Host und im Container dieselben Portnummern. Compose übernimmt `GAME_PORT` und `QUERY_PORT` für beide Seiten. Auch Werte aus der Shell oder aus `--env-file` gelten für beide. Die übrigen Spieleinstellungen liest der Container aus `.env`.
 
 ```yaml
 ports:
@@ -23,16 +21,14 @@ ports:
 
 Beide UDP-Ports müssen in Host-, LXC-/VM- und vorgeschalteten Firewalls für die Netze erlaubt sein, die sich verbinden sollen. Dieses Projekt benötigt keinen TCP-Port.
 
-## Einfacher und sicherer Standard
-
-Standardmäßig gilt:
+## Welche Netze dürfen den Server wecken?
 
 ```env
 WAKE_SOURCE_POLICY=private
 WAKE_ALLOWED_NETWORKS=
 ```
 
-`private` akzeptiert Wake-Pakete aus diesen IPv4-Bereichen:
+Mit `private` akzeptiert der Listener folgende IPv4-Bereiche.
 
 - `10.0.0.0/8`
 - `172.16.0.0/12`
@@ -68,7 +64,7 @@ WAKE_SOURCE_POLICY=allowlist
 WAKE_ALLOWED_NETWORKS=192.168.10.0/24,10.50.0.0/24
 ```
 
-In diesem Modus werden Loopback- und private Netze nicht automatisch vertraut. Jedes erlaubte Quellnetz muss aufgeführt sein.
+Trage jedes erlaubte Quellnetz ein, auch für Loopback und private Netze.
 
 ### Öffentliches Wake
 
@@ -93,9 +89,9 @@ Die Standardrichtlinie `private` akzeptiert das Wake-Paket. Das erste Paket star
 docker exec no-one-survived nosctl status
 ```
 
-## Geroutete VPNs: WireGuard, Tailscale und ähnliche
+## Geroutete VPNs
 
-Ein geroutetes VPN kann dieselbe private Serveradresse erreichen. Voraussetzungen:
+Prüfe bei einer Verbindung über WireGuard oder Tailscale die folgenden Punkte.
 
 - Client- und Servernetze überschneiden sich nicht;
 - Hin- und Rückroute zwischen Client- und Servernetz bestehen;
@@ -125,20 +121,11 @@ DS-Lite und CGNAT verhindern normalerweise unaufgeforderte eingehende öffentlic
 - von innen aufgebaute Overlay-Netze wie Tailscale;
 - ein VPN oder Relay auf einem öffentlich erreichbaren VPS.
 
-Dieses Image stellt kein Relay bereit und umgeht DS-Lite nicht. Wake-Listener und Quellfilterung dieser Version arbeiten nur mit IPv4; natives öffentliches IPv6-Wake wird nicht zugesichert.
+Der Wake-Listener unterstützt IPv4. Ein Relay ist im Image nicht enthalten.
 
-## Wake-Richtlinie ist keine Firewall
+## Zugriff auf das laufende Spiel
 
-`WAKE_SOURCE_POLICY` entscheidet nur, ob ein Paket den schlafenden Gameserver starten darf. Sie entscheidet **nicht**, wer sich später mit dem laufenden Server verbinden darf.
-
-Den tatsächlichen Zugriff steuern:
-
-- Router- und Firewallregeln;
-- Docker-Portbindungen;
-- VPN-Routing und ACLs;
-- das Serverpasswort.
-
-Eine Quelle, die den Server nicht wecken darf, kann sich später trotzdem verbinden, wenn ein anderer Benutzer den Server gestartet hat und Netzwerk sowie Firewall den Zugriff erlauben.
+`WAKE_SOURCE_POLICY` gilt nur im Schlaf. Sobald jemand den Server geweckt hat, können auch andere Clients das Spiel erreichen. Begrenze den Zugang über die Portbindungen, Router- und Firewallregeln, VPN-Zugriffsrechte und das Serverpasswort.
 
 ## Gesehene Quelladresse prüfen
 
@@ -158,7 +145,4 @@ docker port no-one-survived
 docker logs --tail 200 no-one-survived
 ```
 
-Erwarteter Portbesitz:
-
-- `SLEEPING`: Der Python-Wake-Listener besitzt die gewählten Ports.
-- `RUNNING` oder `IDLE`: Wine/WRSH besitzt die Ports.
+Bei `SLEEPING` und `wake_armed=true` lauscht der Python-Prozess auf den ausgewählten Ports. Im laufenden Spiel übernimmt Wine mit `WRSHServer.exe` die Ports. Auf dem Host zeigt `ss` je nach Docker-Netzwerk nur die Portweiterleitung oder gar keinen eigenen Prozess an.

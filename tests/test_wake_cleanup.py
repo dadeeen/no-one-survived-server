@@ -3,24 +3,30 @@ from __future__ import annotations
 import unittest
 from unittest.mock import Mock, patch
 
-from nos_server.wake import WakeListener
+from game_supervisor.wake import WakeListener
 
 
 class WakeCleanupTests(unittest.TestCase):
     def test_closes_all_created_sockets_when_setup_fails(self) -> None:
         for failed_index in (0, 1):
-            for method in ("setsockopt", "bind", "setblocking"):
+            for method in ("bind", "setblocking", "register"):
                 with self.subTest(failed_index=failed_index, method=method):
                     sockets = [Mock(), Mock()]
-                    getattr(sockets[failed_index], method).side_effect = OSError(
-                        "socket setup failed"
-                    )
                     selector = Mock()
+                    failure = OSError("socket setup failed")
+                    if method == "register":
+                        selector.register.side_effect = [None] * failed_index + [
+                            failure
+                        ]
+                    else:
+                        getattr(sockets[failed_index], method).side_effect = failure
                     listener = WakeListener("127.0.0.1", [17777, 37015])
                     with (
-                        patch("nos_server.wake.socket.socket", side_effect=sockets),
                         patch(
-                            "nos_server.wake.selectors.DefaultSelector",
+                            "game_supervisor.wake.socket.socket", side_effect=sockets
+                        ),
+                        patch(
+                            "game_supervisor.wake.selectors.DefaultSelector",
                             return_value=selector,
                         ),
                     ):

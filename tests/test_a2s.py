@@ -5,7 +5,7 @@ import socket
 import threading
 import unittest
 
-from nos_server.a2s import A2SError, parse_info_response, query_info
+from game_supervisor.a2s import A2SError, parse_info_response, query_info
 
 
 def fixture(players: int = 3, maximum: int = 8) -> bytes:

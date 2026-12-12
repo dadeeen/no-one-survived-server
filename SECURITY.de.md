@@ -12,16 +12,12 @@ Nimm niemals Passwörter, Zugriffstoken, private Schlüssel, Spielstände oder u
 
 ## Unterstützte Versionen
 
-Sicherheitskorrekturen richten sich an den aktuellen Standardbranch und das zuletzt veröffentlichte Image-Release. Vor dem ersten Image-Release wird nur der aktuelle Standardbranch unterstützt. Ältere Images und nicht unterstützte Kombinationen aus Wine- und Spielversion erhalten möglicherweise keine Korrekturen.
+Sicherheitskorrekturen gibt es für den Standardbranch und die neueste veröffentlichte Image-Version.
 
-## Absicherung des Deployments
+## Container absichern
 
-- Docker-Secrets oder `_FILE`-Variablen für Passwörter verwenden;
-- `WAKE_SOURCE_POLICY=private` beibehalten oder eine strikte `allowlist` verwenden;
-- den Docker-Socket nicht in den Container einbinden;
-- den Container nicht im privilegierten Modus ausführen;
-- bereitgestellte Images auf einen Release-Tag oder Image-Digest festschreiben.
-
-## Betriebliche Vorsorge
-
-Getestete Sicherungen von `/data/saved` außerhalb des Containerhosts aufbewahren.
+- Verwende Docker-Secrets oder `_FILE`-Variablen für Passwörter.
+- Wähle `WAKE_SOURCE_POLICY=private` oder begrenze die Quellnetze über `allowlist`.
+- Lass den Docker-Socket auf dem Host und deaktiviere den privilegierten Modus.
+- Lege die Image-Version über einen vollständigen Versions-Tag oder Digest fest.
+- Bewahre [Sicherungen](docs/BACKUP-RESTORE.de.md) von `/data/saved` außerhalb des Hosts auf und teste die Wiederherstellung.

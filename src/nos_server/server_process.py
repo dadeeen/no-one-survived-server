@@ -1,16 +1,14 @@
 from __future__ import annotations
 
-import os
 import re
-import select
 import shlex
-import signal
-import subprocess
 import threading
-from collections.abc import Callable
 
-from .settings import Settings
-from .wine import WINE, WINESERVER, XVFB_RUN, wine_environment
+from game_supervisor.a2s import A2SError, query_info
+from game_supervisor.game import Heartbeat, PlayerSample, Publish, SleepReason
+from game_supervisor.wine_process import WineProcess
+
+from .settings import DEDICATED_APP_ID, GAME_APP_ID, Settings
 
 
 READY_RE = re.compile(
@@ -24,196 +22,77 @@ LEAVE_RE = re.compile(
 )
 
 
-class ServerProcess:
-    def __init__(
-        self,
-        settings: Settings,
-        on_log_activity: Callable[[ServerProcess, int], None] | None = None,
-    ) -> None:
-        self.settings = settings
-        self.on_log_activity = on_log_activity
-        self.process: subprocess.Popen[str] | None = None
-        self.ready = threading.Event()
-        self.log_players: set[str] = set()
-        self._reader: threading.Thread | None = None
-        self._reader_stop = threading.Event()
+class ServerProcess(WineProcess):
+    """WRSH arguments, log events and A2S policy for a single launch."""
 
-    def command(self) -> list[str]:
-        command = [
-            WINE,
-            str(self.settings.executable),
+    def __init__(self, settings: Settings, publish: Publish | None = None) -> None:
+        arguments = [
             "WRSH",
             "-server",
             "-stdout",
             "-FullStdOutLogOutput",
-            f"-Port={self.settings.game_port}",
-            f"-QueryPort={self.settings.query_port}",
-            f"-MultiHome={self.settings.bind_address}",
+            f"-Port={settings.game_port}",
+            f"-QueryPort={settings.query_port}",
+            f"-MultiHome={settings.bind_address}",
+            *shlex.split(settings.extra_server_args),
         ]
-        if self.settings.extra_server_args:
-            command.extend(shlex.split(self.settings.extra_server_args))
-        if self.settings.use_xvfb:
-            command = [XVFB_RUN, "-a", *command]
-        return command
-
-    def start(self) -> int:
-        if not self.settings.executable.exists():
-            raise FileNotFoundError(self.settings.executable)
-        self.ready.clear()
-        self.log_players.clear()
-        self._reader_stop.clear()
-        env = wine_environment(self.settings)
-        self.process = subprocess.Popen(
-            self.command(),
-            cwd=self.settings.server_dir,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            start_new_session=True,
-        )
-        self._reader = threading.Thread(
-            target=self._read_output, name="server-output", daemon=True
-        )
-        self._reader.start()
-        return self.process.pid
-
-    def _read_output(self) -> None:
-        process = self.process
-        if process is None or process.stdout is None:
-            return
-        try:
-            descriptor = process.stdout.fileno()
-        except (AttributeError, OSError, ValueError):
-            return
-
-        buffered = b""
-        while not self._reader_stop.is_set():
-            try:
-                readable, _, _ = select.select([descriptor], [], [], 0.25)
-            except (OSError, ValueError):
-                break
-            if not readable:
-                continue
-            try:
-                chunk = os.read(descriptor, 4096)
-            except OSError:
-                break
-            if not chunk:
-                break
-            buffered += chunk
-            while b"\n" in buffered:
-                raw_line, buffered = buffered.split(b"\n", 1)
-                line = raw_line.decode("utf-8", errors="replace") + "\n"
-                self._handle_output_line(line)
-
-        if buffered and not self._reader_stop.is_set():
-            self._handle_output_line(buffered.decode("utf-8", errors="replace"))
+        super().__init__(settings.wine, settings.executable, arguments)
+        self.settings = settings
+        self._publish = publish
+        self._allow_log_fallback = settings.allow_log_only_idle
+        self._players_lock = threading.Lock()
+        self._log_players: set[str] = set()
 
     def _handle_output_line(self, line: str) -> None:
-        print(f"[server] {line}", end="", flush=True)
+        super()._handle_output_line(line)
         if READY_RE.search(line):
             self.ready.set()
-        match = JOIN_RE.search(line)
-        if match:
-            self.log_players.add(match.group("id"))
-            if self.on_log_activity:
-                self.on_log_activity(self, len(self.log_players))
-            return
-        match = LEAVE_RE.search(line)
-        if match:
-            self.log_players.discard(match.group("id"))
-            if self.on_log_activity:
-                self.on_log_activity(self, len(self.log_players))
-
-    def poll(self) -> int | None:
-        return None if self.process is None else self.process.poll()
-
-    def close(self) -> None:
-        self._reader_stop.set()
-        reader = self._reader
-        if (
-            reader is not None
-            and reader.ident is not None
-            and reader is not threading.current_thread()
-        ):
-            reader.join(timeout=1.0)
-            if reader.is_alive():
-                print(
-                    "[server] Output reader did not stop within 1s; "
-                    "leaving stdout open for the reader",
-                    flush=True,
-                )
+        join = JOIN_RE.search(line)
+        leave = LEAVE_RE.search(line) if not join else None
+        with self._players_lock:
+            if join:
+                self._log_players.add(join.group("id"))
+            elif leave:
+                self._log_players.discard(leave.group("id"))
+            else:
                 return
-        self._reader = None
-        process = self.process
-        if process is not None and process.stdout is not None:
-            close = getattr(process.stdout, "close", None)
-            if close is not None:
-                try:
-                    close()
-                except OSError:
-                    pass
+            count = len(self._log_players)
+        if self._publish:
+            self._publish(self, {"log_players": count})
 
-    def stop(self) -> int | None:
-        if self.process is None:
-            return None
+    def observe_players(self) -> PlayerSample:
         try:
-            result = self._stop_process()
-            self._wait_for_wine_exit()
-            return result
-        finally:
-            self.close()
+            info = query_info(
+                self.settings.a2s_query_host,
+                self.settings.query_port,
+                self.settings.a2s_timeout_seconds,
+            )
+            # Even a foreign reply disables the less reliable log fallback.
+            self._allow_log_fallback = False
+            if not any(
+                info.matches_app_id(app_id)
+                for app_id in (GAME_APP_ID, DEDICATED_APP_ID)
+            ):
+                raise A2SError(f"Unexpected A2S AppID {info.app_id}")
+        except (A2SError, OSError) as exc:
+            error = {"a2s_ok": False, "a2s_error": str(exc)}
+            if self._allow_log_fallback:
+                with self._players_lock:
+                    return PlayerSample(len(self._log_players), error, estimated=True)
+            return PlayerSample(None, error)
+        return PlayerSample(
+            info.players,
+            {
+                "max_players": info.max_players,
+                "server_name": info.name,
+                "map": info.map_name,
+                "a2s_ok": True,
+                "a2s_error": None,
+            },
+        )
 
-    def _wait_for_wine_exit(self) -> None:
-        env = wine_environment(self.settings)
-        try:
-            subprocess.run([WINESERVER, "-w"], env=env, check=True, timeout=10)
-        except subprocess.TimeoutExpired:
-            subprocess.run([WINESERVER, "-k"], env=env, check=True, timeout=10)
-            subprocess.run([WINESERVER, "-w"], env=env, check=True, timeout=10)
-
-    def _stop_process(self) -> int | None:
-        process = self.process
-        assert process is not None
-        try:
-            if process.poll() is not None:
-                return process.returncode
-            try:
-                os.killpg(process.pid, signal.SIGINT)
-            except ProcessLookupError:
-                pass
-            try:
-                return process.wait(timeout=self.settings.server_stop_timeout_seconds)
-            except subprocess.TimeoutExpired:
-                print("[server] Graceful stop timed out; sending SIGTERM", flush=True)
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                return process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                print("[server] SIGTERM timed out; terminating Wine server", flush=True)
-            try:
-                subprocess.run(
-                    [WINESERVER, "-k"],
-                    env=wine_environment(self.settings),
-                    check=False,
-                    timeout=10,
-                )
-            except (OSError, subprocess.SubprocessError) as exc:
-                print(f"[server] wineserver shutdown failed: {exc}", flush=True)
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            try:
-                return process.wait(timeout=15)
-            except subprocess.TimeoutExpired as exc:
-                raise RuntimeError("Server did not exit after SIGKILL") from exc
-        finally:
-            self.close()
+    def confirm_sleep(
+        self, reason: SleepReason, heartbeat: Heartbeat, cancel: threading.Event
+    ) -> bool:
+        # Manual sleep is an administrative override. WRSH uses graceful stop.
+        return not cancel.is_set()

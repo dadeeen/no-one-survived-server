@@ -1,82 +1,47 @@
-# Wake-on-packet and automatic sleep
+# Waking the server and automatic sleep
 
-[Deutsch](WAKE-AND-SLEEP.de.md) · [Back to README](../README.md)
+[Deutsch](WAKE-AND-SLEEP.de.md) · [Back to README](../README.md) · [Configuration](CONFIGURATION.md)
 
-## State model
+## Why do I need to connect twice?
 
-```text
-PREPARING -> SLEEPING -> STARTING -> RUNNING -> IDLE -> STOPPING -> SLEEPING
-                  ^          |          |          |
-                  |          +-- crash -+          +-- timeout
-                  +------------- UDP/manual wake
-```
+While the game sleeps, the supervisor listens on the game and query UDP ports. On the first allowed packet, it releases both ports and launches Wine and `WRSHServer.exe`. The game never sees that first packet. Wait for `nosctl status` to show `RUNNING` or `IDLE` and connect again.
 
-The container remains alive in `SLEEPING`; only the Wine/game process is stopped. This avoids Docker socket access and lets the same container bind the published UDP ports as a wake listener.
+After a stop, the supervisor waits five seconds by default so late packets won't immediately wake the game. The status already shows `SLEEPING` during that delay. Look for `"wake_armed": true` to see when the listener has bound all selected ports.
 
-## Packet handover
+- The [wake source policy](NETWORKING.md#wake-source-policies) checks the source IPv4 address seen by the container.
+- Empty packets don't count when `WAKE_IGNORE_EMPTY_PACKETS=true`.
+- Set `WAKE_PACKET_COUNT=2` to require two packets from the same IP within `WAKE_PACKET_WINDOW_SECONDS` (five seconds by default). This filters out isolated requests.
 
-1. The listener binds the selected UDP ports.
-2. It ignores empty packets and sources rejected by `WAKE_SOURCE_POLICY`.
-3. It counts packets per source IP inside `WAKE_PACKET_WINDOW_SECONDS`.
-4. After `WAKE_PACKET_COUNT`, it closes all listener sockets.
-5. The supervisor starts Wine and `WRSHServer.exe`, which then bind the same ports.
+## When does the server go to sleep?
 
-UDP has no connection state to preserve. The wake packet cannot be handed to a process that was not yet running, so the first join/query attempt is expected to time out. Retry after startup.
+Every 30 seconds the supervisor checks the player count on the local Steam query port. `IDLE` means the game is still running with no players. With the default settings, all three conditions must hold before it stops.
 
-## Choosing the wake threshold
+| Condition | Default |
+|---|---|
+| Minimum uptime since launch | 15 minutes |
+| Continuously empty since the first zero count | 60 minutes |
+| Consecutive successful A2S queries reporting zero players | At least 3 |
 
-`WAKE_PACKET_COUNT=1` gives the fastest experience and normally works well behind LAN/VPN firewalls. Use `2` or `3` when the ports are exposed to untrusted networks and random scanning causes starts.
+The timer resets if a player returns, a query times out, a reply is invalid or comes from another game, or the gap between checks exceeds two intervals.
 
-The count is maintained per source IP, not globally. An attacker from one IP cannot combine packets with another source to reach the threshold.
+`ALLOW_LOG_ONLY_IDLE=true` allows an estimate based on join and leave messages until the first readable A2S reply. This bypasses the minimum number of successful queries. Missing log entries can give a wrong count. Even a readable reply from another game disables this fallback until the next launch.
 
-## Wake source policy
-
-`WAKE_SOURCE_POLICY` uses the source address seen by the container to decide whether a packet can wake the server. Choose the policy for your LAN, routed VPN or public server in the [networking guide](NETWORKING.md#wake-source-policies).
-
-## Idle decision
-
-The supervisor sends an A2S_INFO request to the local Steam query port. It starts an idle timer only after a successful response reporting zero players. Any of the following cancels the timer:
-
-- one or more players;
-- an A2S timeout, malformed response or reply from another game;
-- a server process exit;
-- manual shutdown.
-
-Before sleeping, the supervisor requires:
-
-- `MIN_UPTIME_SECONDS` elapsed;
-- `IDLE_TIMEOUT_SECONDS` continuous zero-player time;
-- at least `IDLE_MIN_SUCCESSFUL_QUERIES` consecutive successful zero-player responses.
-
-This fail-safe policy favors leaving a server running over disconnecting players.
-
-## Manual operation
+## Manual control
 
 ```bash
+docker exec no-one-survived nosctl status
 docker exec no-one-survived nosctl wake
 docker exec no-one-survived nosctl sleep
 ```
 
-`nosctl sleep` is an administrative forced sleep request. It does not block when players are online. Check `nosctl status` first.
+`nosctl wake` works during the delay after a stop. For manual wake only, set both `WAKE_ON_GAME_PORT` and `WAKE_ON_QUERY_PORT` to `false`. In that case `wake_armed` stays off.
 
-## Update interaction
+**`nosctl sleep` ends an active session even if people are playing.** Wait for everyone to leave the world first. No One Survived doesn't tell the supervisor when a save has completed. If a start is pending, `sleep` cancels it. The signals `SIGUSR1` and `SIGUSR2` correspond to `wake` and `sleep`.
 
-Failed or interrupted updates leave a persistent marker. With `START_ON_UPDATE_FAILURE=false`, a repair update must succeed before starting, even with `UPDATE_ON_WAKE=false` or after a container restart. SteamCMD and Wine initialization respond to shutdown; silent subprocesses do not prevent heartbeats.
+## Updates, maintenance and crashes
 
-A failed heartbeat or process setup also triggers subprocess cleanup. If publishing the game PID fails, the supervisor stops the game while retaining the data lock; if stopping fails, it keeps the process reference and lock for another cleanup attempt. A failed output-thread start does not skip the subsequent Wine shutdown checks.
+The template updates the game at container startup. `UPDATE_ON_WAKE=true` runs SteamCMD before each game launch. Set `UPDATE_INTERVAL_SECONDS` above zero to schedule updates during sleep. By default an interrupted update requires a successful repair before the next start, even with `UPDATE_ON_WAKE=false`.
 
-Updates, preparation and the entire game lifetime share a data lock with `nos-backup` and `nos-restore`. Wake waits for maintenance; periodic updates are deferred while maintenance holds the lock. Do not delete `/data/.nos-maintenance.lock` while the container or a helper accesses the volume.
+A start waits for an active [backup or restore](BACKUP-RESTORE.md). Scheduled updates wait until maintenance finishes. Leave the shared lock file `/data/.nos-maintenance.lock` in the volume.
 
-During a retry delay you can back up, restore or cancel the pending start with `nosctl sleep`. The next start reapplies the configured settings and ports to restored INI files.
-
-Once `MAX_CRASH_RESTARTS` is exhausted, or with `RESTART_ON_CRASH=false`, the supervisor stays alive in `ERROR` and fails its health check. UDP and Docker's restart policy do not restart the game. `nosctl wake` or `SIGUSR1` explicitly retries with a fresh crash budget. A deliberate container restart also resets the budget.
-
-Recommended:
-
-```env
-UPDATE_ON_CONTAINER_START=true
-UPDATE_ON_WAKE=false
-UPDATE_INTERVAL_SECONDS=0
-```
-
-This prepares a current server once when the container starts and keeps later wake latency low. A nonzero update interval runs SteamCMD while sleeping. Invalid timestamps and timestamps ahead of the host clock are ignored when scheduling updates. `UPDATE_ON_WAKE=true` is safest for version matching but can turn each wake into a long update.
+If automatic restarts are disabled or exhausted, a crash leaves the supervisor in `ERROR` with `recovery_required=true`. The health check fails and UDP wake stays off. Check the logs, then use `nosctl wake` to start the game and reset the crash counter.

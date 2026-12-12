@@ -2,7 +2,7 @@
 
 [Deutsch](CONFIGURATION.de.md) · [Back to README](../README.md)
 
-Values are supplied through environment variables. Boolean values accept `true/false`, `1/0`, `yes/no` and `on/off`. The recommended `.env.example` and copy-and-paste Portainer stack include the common settings needed for a normal installation. Add any other variable below to `.env` for Docker Compose or to the existing `environment:` block in Portainer.
+Set game options in `.env` for Compose or in the stack's `environment:` block for Portainer. Boolean options accept `true/false`, `1/0`, `yes/no` and `on/off`.
 
 ## Docker Compose settings
 
@@ -10,10 +10,10 @@ Values are supplied through environment variables. Boolean values accept `true/f
 |---|---:|---|
 | `TZ` | `UTC` | Container time zone, for example `Europe/Berlin`. |
 | `STACK_NAME` | `no-one-survived` | Effective Compose project name and prefix of the `data` volume. Keep stable after first deployment. |
-| `IMAGE_TAG` | `latest` | GHCR image tag. Prefer a tested release tag for stable operation. |
+| `IMAGE_TAG` | `latest` | To pin a release, use the full version number without the leading `v`. |
 | `CONTAINER_NAME` | `no-one-survived` | Explicit container name. Must differ between instances. |
 | `HOST_BIND_ADDRESS` | `0.0.0.0` | Host address used for the two published UDP ports. |
-| `STOP_GRACE_PERIOD` | `180s` | Docker stop grace period. This exceeds the supervisor's full graceful-stop escalation path. |
+| `STOP_GRACE_PERIOD` | `180s` | Time Docker allows for shutdown. Leave room for Wine cleanup after `SERVER_STOP_TIMEOUT_SECONDS`. |
 | `LOG_MAX_SIZE` / `LOG_MAX_FILES` | `10m` / `3` | Docker `json-file` log rotation. |
 
 In Portainer, edit the equivalent image, container, port, stop-grace and logging values directly in `examples/portainer-stack.yaml`. The Portainer stack name determines the named-volume prefix.
@@ -23,7 +23,7 @@ In Portainer, edit the equivalent image, container, port, stop-grace and logging
 | Variable | Default | Meaning |
 |---|---:|---|
 | `PREPARE_ON_CONTAINER_START` | `true` | Initialize SteamCMD/Wine/configuration before entering the initial state. |
-| `START_SERVER_ON_CONTAINER_START` | `false` in `compose.yaml` | Start the game server immediately. When false, enter UDP wake mode after preparation. |
+| `START_SERVER_ON_CONTAINER_START` | `true` | Start the game immediately. `.env.example` and the Portainer stack set `false` to wait for a wake request after preparation. |
 | `UPDATE_ON_CONTAINER_START` | `true` | Run SteamCMD during container startup. A missing server is always installed. |
 | `UPDATE_ON_WAKE` | `false` | Run SteamCMD before every wake. This increases wake latency. |
 | `UPDATE_INTERVAL_SECONDS` | `0` | Periodic update interval while sleeping. `0` disables it. |
@@ -36,7 +36,7 @@ In Portainer, edit the equivalent image, container, port, stop-grace and logging
 | `MAX_CRASH_RESTARTS` | `3` | Maximum consecutive automatic crash restarts. |
 | `CRASH_RESTART_RESET_SECONDS` | `600` | Reset the crash counter after this stable runtime; `0` disables reset. |
 
-During an initial SteamCMD or Wine preparation failure, the supervisor writes `ERROR` state information, stays alive and retries after the configured delay. This keeps `restart: unless-stopped` from turning a transient upstream outage into a rapid container restart loop. Configuration errors still fail immediately and must be corrected before recreating or restarting the container.
+If SteamCMD or Wine preparation fails, the supervisor reports `ERROR` and retries after `UPDATE_RETRY_DELAY_SECONDS`. Fix configuration errors before restarting the container.
 
 ## Wake-on-packet
 
@@ -52,34 +52,24 @@ During an initial SteamCMD or Wine preparation failure, the supervisor writes `E
 | `WAKE_ARM_DELAY_SECONDS` | `5` | Delay after shutdown before wake packets are accepted, preventing immediate re-wake from stale traffic. |
 | `WAKE_IGNORE_EMPTY_PACKETS` | `true` | Ignore zero-length UDP datagrams. |
 
-The first accepted packet wakes the server but is not replayed. The client must retry after startup. Packet history is time-pruned and capped to avoid unbounded growth from many source addresses. While the server sleeps, the listener keeps its UDP sockets bound across polling intervals; there is no deliberate five-second close/reopen window.
+The listener consumes the packet that triggers startup. Connect again when the game is running. See [Networking](NETWORKING.md#wake-source-policies) for allowed source addresses. The wake policy only applies while the server is asleep.
 
-Recommended default:
-
-```env
-WAKE_SOURCE_POLICY=private
-WAKE_ALLOWED_NETWORKS=
-WAKE_PACKET_COUNT=1
-```
-
-`private` includes RFC1918 LAN ranges, Docker bridge ranges, `100.64.0.0/10` for overlay networks and loopback. Use `allowlist` for strict explicit CIDRs. Use `any` only when public wake is intentional. This policy controls wake only and does not replace firewall or game-password access control.
-
-For manual-only wake, set both wake-port variables to `false` and use `nosctl wake` or `SIGUSR1`. A wake request while the server is already `STARTING`, `RUNNING` or `IDLE` returns “server already active” and is not queued for a later restart.
+For manual wake only, set both wake ports to `false` and use `nosctl wake` or `SIGUSR1`. A wake request cancels a pending sleep confirmation. While the game is active it doesn't queue a restart.
 
 ## Automatic sleep and player detection
 
 | Variable | Default | Meaning |
 |---|---:|---|
-| `AUTO_SLEEP_ENABLED` | `true` | Enable automatic graceful shutdown with zero players. |
+| `AUTO_SLEEP_ENABLED` | `true` | Stop the game automatically after a period with no players. |
 | `IDLE_TIMEOUT_SECONDS` | `3600` | Required continuous idle period. Minimum 60 seconds. |
-| `IDLE_CHECK_INTERVAL_SECONDS` | `30` | Interval between Steam A2S information queries. |
+| `IDLE_CHECK_INTERVAL_SECONDS` | `30` | Time between A2S queries. A gap longer than two intervals resets the idle timer. |
 | `MIN_UPTIME_SECONDS` | `900` | Minimum server uptime before automatic sleep is allowed. |
 | `IDLE_MIN_SUCCESSFUL_QUERIES` | `3` | Minimum consecutive successful zero-player A2S responses before sleep. |
-| `A2S_TIMEOUT_SECONDS` | `2` | Timeout for the local A2S query. Must be a positive finite number. |
+| `A2S_TIMEOUT_SECONDS` | `2` | Local A2S query timeout in seconds. Minimum `0.1`. |
 | `A2S_QUERY_HOST` | automatic | Empty selects `127.0.0.1` when `MULTIHOME=0.0.0.0`, otherwise the MultiHome address. |
-| `ALLOW_LOG_ONLY_IDLE` | `false` | Permit log join/leave tracking when A2S never works. This is less safe and disabled by default. |
+| `ALLOW_LOG_ONLY_IDLE` | `false` | Estimate player counts from logs until the first readable A2S reply. Missing log entries can give a wrong count. |
 
-The default behavior is deliberately conservative: an A2S failure clears the idle timer, so the container does not stop a server whose player count cannot be confirmed.
+By default, an A2S failure resets the [idle timer](WAKE-AND-SLEEP.md).
 
 ## Ports and process
 
@@ -91,13 +81,13 @@ The default behavior is deliberately conservative: an A2S failure clears the idl
 | `SERVER_READY_TIMEOUT_SECONDS` | `300` | Time after which a live process is treated as running even if the known readiness log line changed. |
 | `SERVER_STOP_TIMEOUT_SECONDS` | `90` | Grace period after SIGINT before escalation. |
 | `EXTRA_SERVER_ARGS` | empty | Extra arguments parsed with shell-like quoting and appended without using a shell. |
-| `USE_XVFB` | `true` in supplied examples | Prefix Wine commands with `xvfb-run -a`. This is the default deployment path and the path exercised by the runtime smoke test. Set `false` only after validating direct headless Wine on the target host. |
+| `USE_XVFB` | `true` | Run Wine on a virtual display with `xvfb-run -a`. |
 
 The container publishes both ports as UDP. Host and container port numbers should remain identical because the generated `Engine.ini` and command line use the same values.
 
 ## Game configuration
 
-Only non-empty game-setting variables overwrite values in `Game.ini`. Empty values are treated as unset, so manually maintained values are preserved. The supplied examples provide common initial values. Add any variable listed below to `.env` or to Portainer's `environment:` block when it should be managed by the container. Unknown sections, unknown keys and comments are preserved.
+Non-empty environment variables update the corresponding entries in `Game.ini`. Empty values leave existing settings in place. The container preserves unknown sections, keys and comments.
 
 | Variable | INI key | Accepted values |
 |---|---|---|
@@ -127,25 +117,25 @@ Only non-empty game-setting variables overwrite values in `Game.ini`. Empty valu
 | `NOVICE_GIFT_BAG` | `GameSettings.GiftBagForNovices` | boolean |
 | `NPC_ITEM_SPAWN` | `GameSettings.NPCItemSpawn` | Integer days ≥ 1 |
 
-Other integers from 1 to 240 pass through with one warning per container start. Leave `DAY_LENGTH` empty to keep the value in an existing `Game.ini`.
+For `DAY_LENGTH`, other integers from 1 to 240 produce one warning per container start. Leave it empty to keep the value from `Game.ini`.
 
-Future or uncommon settings can be supplied through `GAME_INI_OVERRIDES` as JSON:
+Use `GAME_INI_OVERRIDES` for settings missing from the table.
 
 ```env
 GAME_INI_OVERRIDES={"ServerSetting":{"FutureSetting":"Value"},"GameSettings":{"AnotherValue":2}}
 ```
 
-`GAME_INI_OVERRIDES` is intentionally limited to keys that are not managed by the dedicated environment variables above. A case-insensitive collision with a managed key is rejected instead of silently shadowing values such as `Password` or `AdminPassword`. This also applies to keys with an Unreal INI operator prefix (`+`, `.`, `-` or `!`); operators on unmanaged array keys remain supported.
+The container rejects overrides of managed keys such as `Password` and `AdminPassword` regardless of case or Unreal array prefixes (`+`, `.`, `-`, `!`).
 
 Array overrides run in JSON order after manual INI entries. Reapplying them preserves manual entries.
 
-Section and key names must not be blank. Keys must not begin with `[`, `;` or `#`; these characters introduce section headers or comments instead of settings.
+Section and key names must contain text. Keys cannot start with `[`, `;` or `#`.
 
-For complex or sensitive JSON use `GAME_INI_OVERRIDES_FILE`. The referenced file must be mounted into the container and readable by the configured `PUID`; the supplied examples do not automatically mount arbitrary override files.
+If you use `GAME_INI_OVERRIDES_FILE`, mount the file in the container and make it readable by `PUID`.
 
 ### Passwords
 
-Prefer Docker secrets:
+Use the password files from the [setup guide](../README.md) with the Compose secrets overlay.
 
 ```bash
 docker compose -f compose.yaml -f compose.secrets.yaml up -d
@@ -165,30 +155,28 @@ Empty password variables are treated as unset. Empty password files are rejected
 | `WINEPREFIX` | `/data/wine` | Persistent 64-bit Wine prefix. |
 | `RESET_WINEPREFIX` | `false` | Delete/recreate the prefix on this start. |
 | `RESET_WINEPREFIX_ON_VERSION_CHANGE` | `true` | Recreate the prefix when `wine --version` changed. Saves are separate and retained. |
-| `WINEBOOT_TIMEOUT_SECONDS` | `600` | Maximum time for creation of a fresh Wine prefix before its process group is terminated and preparation enters retry backoff. |
+| `WINEBOOT_TIMEOUT_SECONDS` | `600` | Time to create the Wine prefix. On timeout, the supervisor stops the process group and retries after the configured delay. |
 | `WINEDEBUG` | `-all` | Wine debug setting. |
 | `PUID` / `PGID` | `1000` | Runtime user/group IDs. |
 | `UMASK` | `0027` | Runtime file creation mask; `Game.ini` is additionally forced to `0600`. |
 | `FIX_PERMISSIONS` | `true` | Apply recursive ownership once per UID/GID pair using a marker in `/data`. Accepts the same boolean spellings as the Python settings. |
 
-The supplied Compose and Portainer stacks deliberately mount the named volume at `/data` and do not expose alternate persistent-root layouts. `DATA_DIR`, `SERVER_DIR`, `SAVED_DIR`, `STATE_DIR`, `STEAMCMD_DIR` and `WINEPREFIX` remain available for custom `docker run` or derived-image integrations. Every persistent path must be absolute and a strict child of `DATA_DIR`. `SAVED_DIR` must not overlap `SERVER_DIR`; `WINEPREFIX` must not overlap the server, save, SteamCMD or state directories and must not contain `HOME`.
+**Keep `DATA_DIR=/data` with the supplied templates.** If you change it, change the volume target at the same time. For `DATA_DIR=/srv/nos`, use `data:/srv/nos`. Without that mount, recreating the container loses saves and local backups.
+
+If you change the directory layout, use absolute paths below `DATA_DIR`. Keep `SAVED_DIR` and `SERVER_DIR` separate. The Wine prefix must not overlap the server, save, SteamCMD or state directories or contain `HOME` or `BACKUP_DIR`.
 
 ## Control and health
 
 | Variable | Default | Meaning |
 |---|---:|---|
 | `RUNTIME_DIR` | `/run/nos` | Ephemeral runtime directory. Must be absolute. |
-| `STATE_FILE` | `<RUNTIME_DIR>/state.json` | Optional absolute supervisor state-file override. Empty keeps the derived default. Runtime endpoints must not be placed below the server, saved-game, Wine-prefix or SteamCMD trees. |
-| `CONTROL_SOCKET` | `<RUNTIME_DIR>/control.sock` | Optional absolute control-socket override. Empty keeps the derived default. An existing non-socket path is never removed; runtime endpoints must not be placed below the server, saved-game, Wine-prefix or SteamCMD trees. |
+| `STATE_FILE` | `<RUNTIME_DIR>/state.json` | Absolute path to the status file. |
+| `CONTROL_SOCKET` | `<RUNTIME_DIR>/control.sock` | Absolute path to the Unix socket. Existing regular files are left untouched. |
 | `NOSCTL_TIMEOUT_SECONDS` | `5` | Maximum connect/read time for one `nosctl` request. Must be a positive finite number. |
 | `HEALTHCHECK_MAX_HEARTBEAT_AGE` | `600` | Maximum heartbeat age in seconds before the container becomes unhealthy. |
 
-`STATE_FILE` and `CONTROL_SOCKET` must not overlap each other, the maintenance lock, persistent update/Wine markers or the generated admin-password file.
+Leave `STATE_FILE` and `CONTROL_SOCKET` empty to use their defaults. Keep both paths outside the server, save, Wine and SteamCMD directories. They must not overlap each other, the maintenance lock, update or Wine markers or the generated admin password file.
 
-```bash
-docker exec no-one-survived nosctl status
-docker exec no-one-survived nosctl wake
-docker exec no-one-survived nosctl sleep
-```
+The [manual commands](WAKE-AND-SLEEP.md#manual-control) use the control socket.
 
-The health check considers `SLEEPING` healthy. It fails for `ERROR`, `STOPPED`, unknown or missing states, a missing/invalid state file, invalid heartbeat configuration or a stale heartbeat. Control-socket startup errors are recorded as supervisor `ERROR` state instead of escaping before cleanup.
+`SLEEPING` is healthy. `ERROR`, `STOPPED`, an unknown state, an unreadable or invalid status file, an invalid heartbeat setting or a stale heartbeat fail the health check. Look at `wake_armed` to check UDP readiness.

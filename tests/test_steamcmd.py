@@ -5,8 +5,10 @@ import os
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
+from game_supervisor import steamcmd
 from nos_server.settings import Settings
 from nos_server.steamcmd import UpdateError, update_server
 
@@ -58,17 +60,55 @@ class SteamCmdTests(unittest.TestCase):
             settings = self._settings(directory)
             process = FakeProcess()
             with patch(
-                "nos_server.steamcmd.subprocess.Popen", return_value=process
+                "game_supervisor.steamcmd.subprocess.Popen", return_value=process
             ) as popen:
                 update_server(settings)
 
             kwargs = popen.call_args.kwargs
+            command = popen.call_args.args[0]
+            self.assertEqual(command[command.index("+app_update") + 1], "2329680")
+            self.assertEqual(
+                command[command.index("+@sSteamCmdForcePlatformType") + 1], "windows"
+            )
+            self.assertEqual(settings.server_saved_path.resolve(), settings.saved_dir)
             self.assertEqual(kwargs["encoding"], "utf-8")
             self.assertEqual(kwargs["errors"], "replace")
             self.assertTrue(kwargs["start_new_session"])
             self.assertEqual(process.wait_timeouts, [1.0])
             self.assertTrue(settings.update_attempt_stamp.exists())
             self.assertTrue(settings.update_stamp.exists())
+
+    def test_another_app_uses_its_own_platform_and_retry_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            settings = self._settings(directory)
+            app = replace(
+                settings.steam,
+                app_id=123,
+                platform="linux",
+                executable=settings.server_dir / "native-game",
+            )
+            failed = FakeProcess(
+                8, output=["Failed to install app '123' (Missing configuration)\n"]
+            )
+            with (
+                patch(
+                    "game_supervisor.steamcmd.subprocess.Popen",
+                    side_effect=[failed, FakeProcess()],
+                ) as start,
+                patch(
+                    "game_supervisor.steamcmd.time.sleep",
+                    side_effect=lambda _: app.executable.touch(),
+                ),
+            ):
+                steamcmd.update_server(app)
+            self.assertEqual(start.call_count, 2)
+            command = start.call_args.args[0]
+            self.assertIn("+app_info_update", command)
+            self.assertEqual(command[command.index("+app_update") + 1], "123")
+            self.assertEqual(
+                command[command.index("+@sSteamCmdForcePlatformType") + 1], "linux"
+            )
+            self.assertFalse(settings.server_saved_path.is_symlink())
 
     def test_missing_configuration_refreshes_metadata_and_retries_once(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -91,10 +131,10 @@ class SteamCmdTests(unittest.TestCase):
 
             with (
                 patch(
-                    "nos_server.steamcmd.subprocess.Popen",
+                    "game_supervisor.steamcmd.subprocess.Popen",
                     side_effect=start_process,
                 ) as popen,
-                patch("nos_server.steamcmd.time.sleep") as sleep,
+                patch("game_supervisor.steamcmd.time.sleep") as sleep,
             ):
                 update_server(settings)
 
@@ -115,9 +155,9 @@ class SteamCmdTests(unittest.TestCase):
             process = FakeProcess(return_code=8, output=["ERROR! Network failure\n"])
             with (
                 patch(
-                    "nos_server.steamcmd.subprocess.Popen", return_value=process
+                    "game_supervisor.steamcmd.subprocess.Popen", return_value=process
                 ) as popen,
-                patch("nos_server.steamcmd.time.sleep") as sleep,
+                patch("game_supervisor.steamcmd.time.sleep") as sleep,
             ):
                 with self.assertRaises(UpdateError):
                     update_server(settings)
@@ -130,9 +170,13 @@ class SteamCmdTests(unittest.TestCase):
             settings = self._settings(directory)
             process = FakeProcess(timeout=True)
             with (
-                patch("nos_server.steamcmd.subprocess.Popen", return_value=process),
-                patch("nos_server.steamcmd._terminate_process_group") as terminate,
-                patch("nos_server.operations.time.monotonic", side_effect=[0, 121]),
+                patch(
+                    "game_supervisor.steamcmd.subprocess.Popen", return_value=process
+                ),
+                patch("game_supervisor.steamcmd._terminate_process_group") as terminate,
+                patch(
+                    "game_supervisor.operations.time.monotonic", side_effect=[0, 121]
+                ),
             ):
                 with self.assertRaises(UpdateError):
                     update_server(settings)

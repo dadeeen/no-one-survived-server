@@ -29,6 +29,13 @@ grep -q 'FIX_PERMISSIONS must be a boolean' "$tmp/boolean.out"
 
 mkdir -p "$tmp/data/saved"
 printf 'original\n' >"$tmp/data/saved/world.sav"
+if DATA_DIR="$tmp/data" BACKUP_DIR="$tmp/data/wine/backups" \
+  ./scripts/backup.sh >"$tmp/wine-backup.out" 2>&1; then
+  echo "backup accepted a target inside the Wine prefix" >&2
+  exit 1
+fi
+grep -q 'BACKUP_DIR must not be inside WINEPREFIX' "$tmp/wine-backup.out"
+[[ ! -e "$tmp/data/wine" ]]
 (umask 0000; DATA_DIR="$tmp/data" BACKUP_DIR="$tmp/data/backups" KEEP_BACKUPS=2 \
   ./scripts/backup.sh >"$tmp/backup.out")
 archive="$(find "$tmp/data/backups" -name 'saved-*.tar.gz' -print -quit)"

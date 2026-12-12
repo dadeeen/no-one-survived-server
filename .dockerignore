@@ -1,10 +1,11 @@
-.git
-.github
-.env
-secrets
-*.zip
-*.tar
-*.tar.gz
-__pycache__
-*.pyc
-.integration-data/
+# Only send files used by the Dockerfile.
+**
+!pyproject.toml
+!docker-entrypoint.sh
+!config/Game.ini.example
+!config/Engine.ini.example
+!scripts/backup.sh
+!scripts/restore.sh
+!scripts/test-image-runtime.sh
+!src/game_supervisor/*.py
+!src/nos_server/*.py

@@ -12,16 +12,12 @@ Never include passwords, access tokens, private keys, save files or unredacted p
 
 ## Supported versions
 
-Security fixes target the current default branch and the most recent published image release. Before the first image release, only the current default branch is supported. Older images and unsupported Wine/game combinations may not receive fixes.
+Security fixes target the default branch and the latest published image release.
 
-## Deployment hardening
+## Container settings
 
-- use Docker secrets or `_FILE` variables for passwords;
-- keep `WAKE_SOURCE_POLICY=private` or use a strict `allowlist`;
-- do not expose the Docker socket to the container;
-- do not run the container in privileged mode;
-- pin deployed images to a release tag or image digest.
-
-## Operational resilience
-
-Keep tested backups of `/data/saved` outside the container host.
+- Use Docker secrets or `_FILE` variables for passwords.
+- Keep `WAKE_SOURCE_POLICY=private` or restrict source networks with `allowlist`.
+- Keep the Docker socket out of the container and leave privileged mode disabled.
+- Pin the image to a full version tag or digest.
+- Keep [backups](docs/BACKUP-RESTORE.md) of `/data/saved` off the Docker host and test restoring them.

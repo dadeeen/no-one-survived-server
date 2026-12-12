@@ -1,36 +1,29 @@
-# Upstream compatibility notes
+# Game settings and package sources
 
 [Deutsch](UPSTREAM.de.md) · [Back to README](../README.md)
 
-The game-specific compatibility values are derived from the current CubeCoders AMP template for No One Survived:
+## No One Survived
 
-- dedicated-server Steam app: `2329680`;
-- game Steam app ID exposed to Wine: `1963370`;
-- executable: `WRSH/Binaries/Win64/WRSHServer.exe`;
-- positional/start arguments: `WRSH -server -stdout -FullStdOutLogOutput`;
-- game port: UDP `7777`;
-- Steam query port: UDP `27015`;
-- Wine architecture: `win64`.
+The two Steam IDs serve different purposes. SteamCMD downloads the dedicated server. The game process receives the game's ID. See the [settings](../src/nos_server/settings.py) and [launch arguments](../src/nos_server/server_process.py).
 
-The container runtime itself is independent of CubeCoders. It is built directly from:
+| Setting | Value |
+|---|---|
+| SteamCMD | `2329680` |
+| `SteamAppId` (Wine) | `1963370` |
+| EXE | `WRSH/Binaries/Win64/WRSHServer.exe` |
+| Launch arguments | `WRSH -server -stdout -FullStdOutLogOutput` |
+| UDP | `7777` (Game), `27015` (Query) |
+| `WINEARCH` | `win64` |
 
-- the official `debian:trixie-slim` image;
-- official WineHQ stable packages from the selected Wine 11 release line;
-- Valve's official SteamCMD bootstrap archive.
+These settings were based on the template from [CubeCoders AMP](https://github.com/CubeCoders/AMPTemplates/blob/main/no-one-survived.kvp) ([Ports](https://github.com/CubeCoders/AMPTemplates/blob/main/no-one-survivedports.json), [Updates](https://github.com/CubeCoders/AMPTemplates/blob/main/no-one-survivedupdates.json), [Meta](https://github.com/CubeCoders/AMPTemplates/blob/main/no-one-survivedmetaconfig.json)). The image runs independently of AMP.
 
-Sources:
+## What's in the image?
 
-- <https://github.com/CubeCoders/AMPTemplates/blob/main/no-one-survived.kvp>
-- <https://github.com/CubeCoders/AMPTemplates/blob/main/no-one-survivedports.json>
-- <https://github.com/CubeCoders/AMPTemplates/blob/main/no-one-survivedupdates.json>
-- <https://github.com/CubeCoders/AMPTemplates/blob/main/no-one-survivedmetaconfig.json>
-- <https://dl.winehq.org/wine-builds/debian/>
-- <https://developer.valvesoftware.com/wiki/SteamCMD>
+The [Dockerfile](../Dockerfile) uses `debian:trixie-slim`, stable Wine 11 packages from [WineHQ](https://dl.winehq.org/wine-builds/debian/) and Valve's [SteamCMD](https://developer.valvesoftware.com/wiki/SteamCMD). When investigating an update, you can read the Wine package version and the SHA-256 checksum of the original SteamCMD archive directly from the container.
 
-`WINE_MAJOR=11` selects the newest available stable Wine 11 package during an ordinary build. The WineHQ repository key fingerprint is pinned in the repository. The release workflow resolves an immutable Debian image digest, records the exact authenticated WineHQ package version, rebuilds with those controlled inputs and smoke-tests the candidate before publication. SteamCMD follows Valve's official bootstrap URL instead of being release-pinned to one archive hash.
+```bash
+docker exec no-one-survived cat /usr/local/share/nos/wine-package-version
+docker exec no-one-survived cat /usr/local/share/nos/steamcmd-bootstrap-sha256
+```
 
-The resolved Wine package version and downloaded SteamCMD archive hash are stored inside the image at `/usr/local/share/nos/wine-package-version` and `/usr/local/share/nos/steamcmd-bootstrap-sha256`.
-
-The primary pins make the selected Debian image and Wine package explicit. The downloaded SteamCMD archive hash is recorded in the image for traceability, but the release does not require a repository-pinned SteamCMD hash. Debian repository metadata and every transitive APT package are likewise not frozen through a historical snapshot, so releases are not claimed to be byte-for-byte reproducible when rebuilt at arbitrary future dates.
-
-Before each release, compare the game-specific upstream files for changed executable paths, ports, command-line arguments, configuration keys, readiness patterns or Wine recommendations. The image smoke test must also confirm SteamCMD startup, amd64/i386 runtime support and creation of a fresh Wine prefix. A real game-server integration run remains required for production confidence; the PowerShell procedure is documented under [Local CI](LOCAL-CI.md).
+The [release workflow](../.github/workflows/publish.yml) pins the Debian digest and Wine package version for the build. It records the SteamCMD checksum at download time. SteamCMD updates itself on startup. Packages installed through APT can also change between builds.

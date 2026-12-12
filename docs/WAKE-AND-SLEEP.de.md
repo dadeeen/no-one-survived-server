@@ -1,82 +1,47 @@
-# Wake-on-Packet und automatischer Schlaf
+# Aufwecken und automatischer Schlaf
 
-[English](WAKE-AND-SLEEP.md) · [Zurück zur README](../README.de.md)
+[English](WAKE-AND-SLEEP.md) · [Zurück zur README](../README.de.md) · [Konfiguration](CONFIGURATION.de.md)
 
-## Zustandsmodell
+## Warum muss ich mich zweimal verbinden?
 
-```text
-PREPARING -> SLEEPING -> STARTING -> RUNNING -> IDLE -> STOPPING -> SLEEPING
-                  ^          |          |          |
-                  |          +-- Crash -+          +-- Timeout
-                  +------------- UDP/manuelles Wake
-```
+Im Schlaf wartet der Supervisor auf UDP-Pakete an den Spiel- und Query-Ports. Nach dem ersten erlaubten Paket gibt er beide Ports frei und startet Wine und `WRSHServer.exe`. Das Paket erreicht das Spiel selbst also nicht mehr. Warte, bis `nosctl status` den Zustand `RUNNING` oder `IDLE` meldet, und verbinde dich erneut.
 
-Im Zustand `SLEEPING` bleibt der Container aktiv; nur Wine und der Gameserver sind beendet. Dadurch ist kein Zugriff auf den Docker-Socket nötig und derselbe Container kann die veröffentlichten UDP-Ports als Wake-Listener belegen.
+Nach einem Stopp wartet der Supervisor standardmäßig fünf Sekunden, damit verspätete Pakete den Server nicht sofort wieder wecken. In dieser Zeit zeigt der Status bereits `SLEEPING`. Erst bei `"wake_armed": true` lauscht er auf allen ausgewählten Ports.
 
-## Übergabe der Ports
+- Die [Wake-Quellrichtlinie](NETWORKING.de.md#wake-quellrichtlinien) prüft die IPv4-Adresse, die der Container sieht.
+- Leere Pakete zählen bei `WAKE_IGNORE_EMPTY_PACKETS=true` nicht.
+- Mit `WAKE_PACKET_COUNT=2` braucht es zwei Pakete derselben Quell-IP innerhalb von `WAKE_PACKET_WINDOW_SECONDS` (standardmäßig fünf Sekunden). Das hilft gegen einzelne zufällige Anfragen.
 
-1. Der Listener bindet die ausgewählten UDP-Ports.
-2. Leere Pakete und durch `WAKE_SOURCE_POLICY` abgewiesene Quellen werden ignoriert.
-3. Pakete werden je Quell-IP innerhalb von `WAKE_PACKET_WINDOW_SECONDS` gezählt.
-4. Nach `WAKE_PACKET_COUNT` schließt der Listener alle Sockets.
-5. Der Supervisor startet Wine und `WRSHServer.exe`; diese binden anschließend dieselben Ports.
+## Wann schläft der Server ein?
 
-UDP besitzt keinen übertragbaren Verbindungszustand. Das Wake-Paket kann nicht an einen noch nicht laufenden Prozess weitergereicht werden. Der erste Join-/Query-Versuch läuft daher erwartungsgemäß in einen Timeout. Nach dem Start erneut versuchen.
+Alle 30 Sekunden fragt der Supervisor über den lokalen Steam-Query-Port die Spielerzahl ab. `IDLE` bedeutet, dass der Server leer ist und weiterläuft. Mit den Standardwerten müssen alle drei Bedingungen erfüllt sein.
 
-## Wahl des Schwellenwerts
+| Bedingung | Standard |
+|---|---|
+| Mindestlaufzeit seit dem Start | 15 Minuten |
+| Durchgehend leer seit der ersten Nullmeldung | 60 Minuten |
+| Erfolgreiche A2S-Abfragen mit null Spielern in Folge | mindestens 3 |
 
-`WAKE_PACKET_COUNT=1` reagiert am schnellsten und ist hinter LAN-/VPN-Firewalls normalerweise passend. Bei nicht vertrauenswürdiger Erreichbarkeit und zufälligen Scans kann `2` oder `3` ungewollte Starts reduzieren.
+Kommt ein Spieler zurück, beginnt die Wartezeit von vorn. Das gilt auch bei einem Timeout, einer ungültigen Antwort, einer fremden Spiel-ID oder einer Abfragelücke von mehr als zwei Intervallen.
 
-Gezählt wird je Quell-IP, nicht global. Pakete verschiedener Quellen werden nicht kombiniert.
+`ALLOW_LOG_ONLY_IDLE=true` erlaubt vor der ersten auswertbaren A2S-Antwort eine Schätzung anhand der Beitritte und Abgänge im Log. Dann entfällt die Mindestzahl erfolgreicher Abfragen. Fehlende Logzeilen können zu einem falschen Spielerstand führen. Die erste lesbare A2S-Antwort beendet diese Ausnahme bis zum nächsten Spielstart, selbst wenn sie von einem anderen Spiel stammt.
 
-## Wake-Quellrichtlinie
-
-`WAKE_SOURCE_POLICY` entscheidet anhand der Quelladresse, die der Container sieht, ob ein Paket den Server wecken darf. Für LAN, geroutete VPNs oder öffentliches Wake die passende Einstellung in der [Netzwerkanleitung](NETWORKING.de.md#wake-quellrichtlinien) wählen.
-
-## Leerlaufentscheidung
-
-Der Supervisor sendet A2S_INFO an den lokalen Steam-Query-Port. Der Leerlauftimer startet nur nach einer erfolgreichen Antwort mit null Spielern. Folgendes setzt ihn zurück:
-
-- mindestens ein Spieler;
-- A2S-Timeout, ungültige Antwort oder Antwort eines anderen Spiels;
-- Beenden des Serverprozesses;
-- manueller Stop.
-
-Vor dem Schlafen müssen erfüllt sein:
-
-- `MIN_UPTIME_SECONDS` ist abgelaufen;
-- `IDLE_TIMEOUT_SECONDS` lang durchgehend null Spieler;
-- mindestens `IDLE_MIN_SUCCESSFUL_QUERIES` erfolgreiche Null-Spieler-Antworten in Folge.
-
-Diese ausfallsichere Strategie lässt den Server lieber weiterlaufen, als verbundene Spieler zu trennen.
-
-## Manuelle Steuerung
+## Manuell steuern
 
 ```bash
+docker exec no-one-survived nosctl status
 docker exec no-one-survived nosctl wake
 docker exec no-one-survived nosctl sleep
 ```
 
-`nosctl sleep` ist ein administrativ erzwungener Schlafbefehl und blockiert nicht bei verbundenen Spielern. Vorher `nosctl status` prüfen.
+`nosctl wake` funktioniert auch während der Wartezeit nach einem Stopp. Für rein manuelles Wecken setze `WAKE_ON_GAME_PORT` und `WAKE_ON_QUERY_PORT` auf `false`. Dann bleibt `wake_armed` aus.
 
-## Zusammenspiel mit Updates
+**`nosctl sleep` beendet auch eine laufende Partie.** Warte, bis alle Spieler die Welt verlassen haben. No One Survived bestätigt dem Supervisor keinen abgeschlossenen Speichervorgang. Bei einem ausstehenden Start bricht `sleep` den Start ab. Die Signale `SIGUSR1` und `SIGUSR2` entsprechen `wake` und `sleep`.
 
-Fehlgeschlagene oder abgebrochene Updates hinterlassen eine dauerhafte Markierung. Mit `START_ON_UPDATE_FAILURE=false` muss vor dem nächsten Start ein Reparaturupdate erfolgreich sein, auch bei `UPDATE_ON_WAKE=false` oder nach einem Containerneustart. SteamCMD und Wine-Initialisierung reagieren auf das Herunterfahren; ein stiller Unterprozess verhindert keine Heartbeats.
+## Updates, Wartung und Abstürze
 
-Auch ein fehlgeschlagener Heartbeat oder Fehler beim Einrichten des Prozesses löst die Bereinigung der Unterprozesse aus. Schlägt das Veröffentlichen der Spiel-PID fehl, stoppt der Supervisor das Spiel unter Beibehaltung der Datensperre. Scheitert das Stoppen, bleiben Prozessreferenz und Sperre für einen weiteren Bereinigungsversuch erhalten. Auch bei fehlgeschlagenem Start des Ausgabethreads werden die anschließenden Wine-Abschaltprüfungen ausgeführt.
+Die Vorlage aktualisiert das Spiel beim Containerstart. `UPDATE_ON_WAKE=true` führt SteamCMD vor jedem Start des Spielprozesses aus. `UPDATE_INTERVAL_SECONDS` größer als null plant Updates im Schlaf. Nach einem abgebrochenen Update verlangt der Supervisor standardmäßig eine erfolgreiche Reparatur, auch bei `UPDATE_ON_WAKE=false`.
 
-Updates, Initialisierung und die gesamte Laufzeit des Spiels verwenden dieselbe Datensperre wie `nos-backup` und `nos-restore`. Ein Wake wartet auf laufende Wartung; periodische Updates werden währenddessen verschoben. Die Datei `/data/.nos-maintenance.lock` nicht löschen, solange der Container oder ein Hilfsprogramm auf das Volume zugreift.
+Ein Start wartet auf laufende [Backups und Wiederherstellungen](BACKUP-RESTORE.de.md). Regelmäßige Updates verschieben sich während der Wartung. Lass die gemeinsame Sperrdatei `/data/.nos-maintenance.lock` im Volume liegen.
 
-Während der Wartezeit vor einem neuen Startversuch sind Backup und Restore möglich. `nosctl sleep` bricht den ausstehenden Start ab. Beim nächsten Start gelten die konfigurierten Einstellungen und Ports auch für wiederhergestellte INI-Dateien.
-
-Bei ausgeschöpftem `MAX_CRASH_RESTARTS` oder `RESTART_ON_CRASH=false` bleibt der Supervisor im Zustand `ERROR` aktiv und der Healthcheck schlägt fehl. UDP und die Docker-Neustartrichtlinie starten das Spiel dann nicht erneut. `nosctl wake` oder `SIGUSR1` erlaubt einen neuen Start mit zurückgesetztem Crash-Zähler. Ein bewusst ausgelöster Containerneustart setzt den Zähler ebenfalls zurück.
-
-Empfehlung:
-
-```env
-UPDATE_ON_CONTAINER_START=true
-UPDATE_ON_WAKE=false
-UPDATE_INTERVAL_SECONDS=0
-```
-
-Damit wird der Server beim Containerstart aktualisiert und spätere Wake-Vorgänge bleiben schnell. Ein Updateintervall größer null führt SteamCMD im Schlafzustand aus. Ungültige und laut Host-Uhr in der Zukunft liegende Zeitstempel werden bei der Updateplanung ignoriert. `UPDATE_ON_WAKE=true` verbessert die Versionssicherheit, kann aber jeden Wake deutlich verlängern.
+Sind die automatischen Neustarts ausgeschöpft oder deaktiviert, bleibt der Supervisor nach einem Absturz in `ERROR` mit `recovery_required=true`. Der Healthcheck schlägt fehl und UDP-Wake bleibt aus. Prüfe die Logs und starte das Spiel mit `nosctl wake` erneut. Dabei wird der Absturzzähler zurückgesetzt.

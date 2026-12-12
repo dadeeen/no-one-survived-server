@@ -2,13 +2,19 @@ from __future__ import annotations
 
 import os
 import shutil
-import signal
 import subprocess
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 
-from .settings import Settings
-from .operations import check_cancelled, wait_process
+from .game import PreparationError
+from .operations import (
+    ProcessCleanupError,
+    check_cancelled,
+    terminate_process_group as _terminate_process_group,
+    wait_process,
+)
 
 
 WINE = "/usr/bin/wine"
@@ -18,11 +24,58 @@ XVFB_RUN = "/usr/bin/xvfb-run"
 HEADLESS_WINE_DLL_OVERRIDES = "mscoree,mshtml,winemenubuilder.exe="
 
 
-class WineError(RuntimeError):
+class WineError(PreparationError):
     pass
 
 
-def wine_environment(settings: Settings) -> dict[str, str]:
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WineSettings:
+    """Validated, game-owned paths and runtime options for a single prefix."""
+
+    user: str
+    data_dir: Path
+    server_dir: Path
+    home_dir: Path
+    runtime_dir: Path
+    state_dir: Path
+    wine_prefix: Path
+    steam_app_id: int | None = None
+    wine_debug: str = "-all"
+    use_xvfb: bool = True
+    reset_wineprefix: bool = False
+    reset_wineprefix_on_version_change: bool = True
+    wineboot_timeout_seconds: int = 600
+    server_stop_timeout_seconds: int = 90
+
+    @property
+    def wine_version_file(self) -> Path:
+        return self.state_dir / "wine-version"
+
+    def check_reset_target(self) -> None:
+        # A game may add stricter rules for saves and installer files. The
+        # common runtime itself must never remove its installation or data root.
+        root = self.data_dir.resolve()
+        prefix = self.wine_prefix.resolve()
+        if (
+            root == Path("/")
+            or not self.data_dir.is_absolute()
+            or not self.wine_prefix.is_absolute()
+            or self.wine_prefix.is_symlink()
+            or prefix == root
+            or not prefix.is_relative_to(root)
+        ):
+            raise WineError(
+                "Wine prefix reset requires a directory below the data root"
+            )
+        for path in (self.server_dir, self.state_dir, self.home_dir, self.runtime_dir):
+            if path.resolve().is_relative_to(prefix):
+                raise WineError(f"Refusing to reset a Wine prefix containing {path}")
+        for path in (self.server_dir, self.state_dir):
+            if prefix.is_relative_to(path.resolve()):
+                raise WineError(f"Refusing to reset a Wine prefix inside {path}")
+
+
+def wine_environment(settings: WineSettings) -> dict[str, str]:
     env = os.environ.copy()
     library_paths = [str(settings.server_dir / "linux64")]
     library_paths.extend(
@@ -33,19 +86,20 @@ def wine_environment(settings: Settings) -> dict[str, str]:
     env.update(
         {
             "HOME": str(settings.home_dir),
-            "USER": "nos",
-            "LOGNAME": "nos",
+            "USER": settings.user,
+            "LOGNAME": settings.user,
             "WINEPREFIX": str(settings.wine_prefix),
             "WINEARCH": "win64",
             "WINEDEBUG": settings.wine_debug,
             "WINEDLLOVERRIDES": env.get(
                 "WINEDLLOVERRIDES", HEADLESS_WINE_DLL_OVERRIDES
             ),
-            "SteamAppId": "1963370",
             "XDG_RUNTIME_DIR": str(settings.runtime_dir / "xdg"),
             "LD_LIBRARY_PATH": ":".join(library_paths),
         }
     )
+    if settings.steam_app_id is not None:
+        env["SteamAppId"] = str(settings.steam_app_id)
     return env
 
 
@@ -56,31 +110,14 @@ def _wine_version() -> str:
     return result.stdout.strip()
 
 
-def _terminate_process_group(process: subprocess.Popen[str]) -> None:
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    try:
-        process.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        return
-    try:
-        process.wait(timeout=10)
-    except subprocess.TimeoutExpired as exc:
-        raise WineError("wineboot did not terminate after SIGKILL") from exc
-
-
 def _stop_wineserver(env: dict[str, str]) -> None:
     try:
         subprocess.run([WINESERVER, "-k"], env=env, check=False, timeout=10)
         subprocess.run([WINESERVER, "-w"], env=env, check=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise WineError("wineserver did not stop after prefix initialization") from exc
+        raise ProcessCleanupError(
+            "wineserver did not stop after prefix initialization"
+        ) from exc
 
 
 def _xvfb_wineboot_command() -> list[str]:
@@ -95,7 +132,7 @@ def _xvfb_wineboot_command() -> list[str]:
 
 
 def prepare_wine_prefix(
-    settings: Settings,
+    settings: WineSettings,
     heartbeat: Callable[[], None] | None = None,
     cancel: threading.Event | None = None,
 ) -> str:
@@ -123,6 +160,7 @@ def prepare_wine_prefix(
         )
     )
     if reset and settings.wine_prefix.exists():
+        settings.check_reset_target()
         print(
             f"[wine] Recreating prefix (previous={previous_version!r}, current={current_version!r})",
             flush=True,

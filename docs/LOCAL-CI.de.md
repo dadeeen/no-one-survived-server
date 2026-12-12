@@ -1,99 +1,43 @@
-# Lokale CI mit PowerShell
+# Lokal testen
 
 [English](LOCAL-CI.md) · [Zurück zur README](../README.de.md)
 
-Der mitgelieferte PowerShell-Runner bildet die regulären Repository-Prüfungen lokal nach und kann zusätzlich den umfangreichen Integrationstest mit dem echten Gameserver durchführen. Er eignet sich für Release-Prüfungen, Entwicklungschecks und Situationen, in denen die gehostete CI nicht verfügbar ist.
+## Änderungen im Arbeitsverzeichnis
 
-## Voraussetzungen
+Unter Linux mit Python 3.13, den [Entwicklungswerkzeugen](../requirements-dev.txt) und Bash kannst du deine Änderungen direkt prüfen. Starte die Tests als normaler Benutzer im Projektverzeichnis.
 
-Benötigte Werkzeuge und Ressourcen:
+```bash
+make check
+```
 
-- PowerShell 7 (`pwsh`);
-- Git;
-- Docker Desktop oder eine andere Docker Engine im Linux-Container-Modus;
-- Docker Buildx und Docker Compose v2;
-- ausreichend freien Speicherplatz und Netzwerkkapazität für Debian, Wine, SteamCMD und den Download des Dedicated Servers.
+Das [Makefile](../Makefile) führt Ruff, mypy, die Python- und Shell-Tests sowie `compileall` aus. Der [simulierte Linux-Server](../tests/test_native_game.py) prüft dabei den Wechsel zwischen Listener und Spiel auf einem lokalen UDP-Port. Dafür brauchst du weder Wine noch einen Spieledownload.
 
-Das Skript testet den aktuell festgeschriebenen Stand `HEAD` in einem isolierten Git-Worktree. Die zu prüfenden Änderungen müssen daher vor dem Start committet werden. Nicht festgeschriebene Änderungen im Arbeitsverzeichnis werden bewusst nicht einbezogen.
+## Letzten Commit mit Docker prüfen
 
-## Reguläre lokale CI
-
-Im Wurzelverzeichnis des Repositorys:
+[run-local-ci.ps1](../scripts/run-local-ci.ps1) legt einen temporären Git-Worktree für **`HEAD`** an. Lokale Änderungen und neue Dateien außerhalb dieses Commits fehlen in diesem Lauf. Du brauchst PowerShell 7, Git und Docker mit Linux-Containern, Buildx und Compose v2.
 
 ```powershell
 pwsh -NoProfile -File ./scripts/run-local-ci.ps1
 ```
 
-Dabei werden ausgeführt:
+Das Skript prüft Python und Shell, wertet die Compose- und Portainer-Vorlagen aus und baut das AMD64-Image. Der Smoke-Test lädt den Supervisor, startet SteamCMD und legt unter Xvfb einen Wine-Prefix an. Das Image bleibt als `no-one-survived-server:ci` erhalten.
 
-- Ruff-Format- und Lint-Prüfungen mit Zielversion Python 3.13;
-- strikte Mypy-Prüfung mit Zielversion Python 3.13;
-- alle Unit-Tests unter Python 3.13 als unprivilegierter Benutzer. Übersprungene Tests gelten als Fehler;
-- Python-Bytecode-Kompilierung;
-- Linux-Shell-Syntax- und Verhaltenstests;
-- alle unterstützten Compose- und Portainer-Kombinationen einschließlich Secrets-Overlay;
-- ein frischer `linux/amd64`-Image-Build;
-- der Laufzeit-Smoke-Test für Wine, Xvfb und SteamCMD;
-- Ausgabe von Imagegröße und aufgezeichneten Upstream-Versionen.
-
-Python 3.13 ist die einzige unterstützte Python-Linie, weil sie der Laufzeit im Debian-Trixie-Container entspricht. Python 3.14 wird für dieses containerspezifische Projekt bewusst weder zugesagt noch getestet.
-
-Der temporäre Worktree wird automatisch entfernt. Das erzeugte Image bleibt lokal als `no-one-survived-server:ci` für weitere Prüfungen verfügbar.
-
-## Sauberer releaseähnlicher Build
-
-Für Release-Kandidaten sollte der lokale Docker-Layer-Cache umgangen werden:
-
-```powershell
-pwsh -NoProfile -File ./scripts/run-local-ci.ps1 -NoCache
-```
-
-Das dauert länger, deckt aber Annahmen auf, die durch einen früher bereits erfolgreichen Layer verdeckt werden könnten.
-
-## Integration mit dem echten Dedicated Server
-
-Der Integrationstest lädt mehrere Gigabyte herunter und kann ungefähr 110 Minuten dauern. Er installiert den aktuellen Dedicated Server, erzeugt den Wine-Prefix, wartet auf den Schlafzustand, sendet ein UDP-Wake-Paket, prüft den Start und fordert anschließend wieder einen sauberen Schlafzustand an:
-
-```powershell
-pwsh -NoProfile -File ./scripts/run-local-ci.ps1 -NoCache -Integration
-```
-
-Für die strengste Prüfung zusätzlich eine erfolgreiche echte Steam-A2S-Antwort verlangen:
+## Mit dem echten Spielserver testen
 
 ```powershell
 pwsh -NoProfile -File ./scripts/run-local-ci.ps1 -NoCache -FullRuntime
 ```
 
-`-FullRuntime` aktiviert den Integrationstest automatisch.
+Dieser Lauf lädt mehrere Gigabyte in ein eigenes Docker-Volume. Er weckt den Server zuerst über den Query-Port und wartet auf eine A2S-Antwort. Nach einer Minute ohne Spieler muss der Server selbst einschlafen und beide Ports erneut belegen. Der zweite Start läuft über den Spielport. Nach einer weiteren A2S-Antwort beendet `nosctl sleep` die Sitzung. Der Test wartet erneut auf beide UDP-Ports. Die veröffentlichten Ports sind an `127.0.0.1` gebunden. Der Test umfasst keinen Beitritt mit einem Spielclient.
 
-## Optionale Schalter
-
-| Schalter | Bedeutung |
+| Schalter | Wirkung |
 |---|---|
-| `-NoCache` | Image ohne Wiederverwendung des Docker-Layer-Caches bauen. |
-| `-Integration` | Echten Dedicated Server herunterladen und starten. |
-| `-FullRuntime` | Integration ausführen und eine echte A2S-Antwort verlangen. |
-| `-Audit` | Zusätzliche `pip-audit`-Prüfung für die festgeschriebenen Entwicklungswerkzeuge ausführen. |
-| `-KeepWorktree` | Isolierten temporären Worktree zur Fehlersuche behalten. |
+| `-NoCache` | Image ohne Docker-Layer-Cache bauen. |
+| `-Integration` | Spielserver installieren, wecken und stoppen. |
+| `-FullRuntime` | Beide Wake-Ports, A2S, automatischen und manuellen Schlaf prüfen. |
+| `-Audit` | Python-Entwicklungswerkzeuge mit `pip-audit` prüfen. |
+| `-KeepWorktree` | Temporären Worktree zur Fehlersuche behalten. |
 
-Die Anwendung besitzt keine externen Python-Laufzeitabhängigkeiten. Der optionale Audit betrifft deshalb Entwicklungswerkzeuge und nicht das ausgelieferte Wine-/SteamCMD-Image; er gehört nicht zum regulären lokalen Gate.
+## Was auf GitHub passiert
 
-Ein fehlgeschlagener Befehl beendet den Lauf mit einem Fehlercode. Integrationscontainer und temporäres Docker-Volume werden im Aufräumpfad auch nach den meisten Fehlern entfernt.
-
-Lokale Integrationstests veröffentlichen UDP-Ports ausschließlich auf `127.0.0.1`. Der Testserver wird dadurch weder im LAN noch im Internet erreichbar.
-
-## Release-Ablauf
-
-Veröffentlichte Images werden über einen gültigen Tag nach dem Muster `vMAJOR.MINOR.PATCH`, optional mit gültigem SemVer-Pre-Release-Zusatz, oder über einen bewusst ausgelösten manuellen Workflow erstellt. Vor dem Push eines Images führt der Release-Workflow Folgendes aus:
-
-1. das Versionsformat prüfen und `latest` und `MAJOR.MINOR` nur auf passende stabile Versionen vorziehen;
-2. zuverlässig prüfen, dass der exakte Tag noch nicht existiert, und bei einer unklaren Registry-Antwort abbrechen;
-3. unveränderlichen Debian-Image-Digest ermitteln;
-4. ein Discovery-Image ohne Layer-Cache bauen;
-5. exakte WineHQ-Paketversion und SHA-256 des SteamCMD-Archivs aufzeichnen;
-6. einen zweiten Kandidaten ohne Cache mit festgeschriebenem Debian-Digest, festgeschriebener Wine-Version und endgültigen Versionsmetadaten bauen; der SteamCMD-Archivhash wird zur Nachvollziehbarkeit aufgezeichnet und nicht als feste Eingabe verwendet;
-7. den Laufzeit-Smoke-Test gegen genau diesen Kandidaten ausführen;
-8. den lokalen BuildKit-Cache des Kandidaten exportieren und beim Publish ausschließlich diesen getesteten Cache wiederverwenden;
-9. SBOM- und Provenienz-Informationen mit dem Image veröffentlichen.
-
-Diese Festschreibungen machen die verwendeten Haupt-Upstreams eindeutig. Debian-Repository-Metadaten und transitive APT-Pakete werden jedoch nicht über einen historischen Paket-Snapshot eingefroren. Der Ablauf ist deshalb nicht als über beliebige zukünftige Zeitpunkte bytegenau reproduzierbar zu bezeichnen.
+Der [Publish-Workflow](../.github/workflows/publish.yml) baut und scannt das Image vor dem Push zu GHCR. Ein Git-Tag wie `v0.1.7` ergibt den Image-Tag `0.1.7`. Für stabile Versionen kann der Workflow außerdem `latest` und den Tag der Versionsreihe aktualisieren. Beim Tag-Push legt er ein GitHub-Release mit einem Link zum [Changelog](../CHANGELOG.md) des Commits an. Ein manueller Lauf auf einem Branch veröffentlicht ein Image mit SHA-Tag.

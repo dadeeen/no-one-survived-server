@@ -9,6 +9,25 @@ from nos_server.settings import Settings, SettingsError
 
 
 class SettingsTests(unittest.TestCase):
+    def test_environment_overrides_cannot_redirect_status_to_save_files(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            settings = Settings.from_env()
+            os.environ["STATE_FILE"] = str(settings.game_ini)
+            with self.assertRaisesRegex(SettingsError, "STATE_FILE.*SAVED_DIR"):
+                settings.with_environment()
+
+    def test_wine_reset_cannot_remove_the_backup_directory(self) -> None:
+        for values in (
+            {"WINEPREFIX": "/data/backups"},
+            {"BACKUP_DIR": "/data/wine/archives"},
+        ):
+            with (
+                self.subTest(values=values),
+                patch.dict(os.environ, values, clear=True),
+            ):
+                with self.assertRaisesRegex(SettingsError, "WINEPREFIX.*BACKUP_DIR"):
+                    Settings.from_env()
+
     def test_wake_can_be_disabled_for_manual_control(self) -> None:
         with patch.dict(
             os.environ,

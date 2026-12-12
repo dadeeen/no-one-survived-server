@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from nos_server.wake import WakeListener
+from game_supervisor.wake import WakeListener
 
 
 def free_udp_port() -> int:
@@ -16,6 +16,15 @@ def free_udp_port() -> int:
 
 
 class WakeListenerTests(unittest.TestCase):
+    def test_listener_cannot_share_a_live_games_reusable_socket(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as game:
+            game.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            game.bind(("127.0.0.1", 0))
+            listener = WakeListener("127.0.0.1", [game.getsockname()[1]])
+            self.addCleanup(listener.close)
+            with self.assertRaises(OSError):
+                listener.open()
+
     def test_private_policy_allows_loopback(self) -> None:
         listener = WakeListener("127.0.0.1", [], source_policy="private")
         self.assertTrue(listener._allowed("127.0.0.1"))
@@ -143,7 +152,7 @@ class WakeListenerTests(unittest.TestCase):
         listener = WakeListener(
             "127.0.0.1", [], packet_count=2, packet_window_seconds=60
         )
-        with patch("nos_server.wake.MAX_TRACKED_SOURCES", 2):
+        with patch("game_supervisor.wake.MAX_TRACKED_SOURCES", 2):
             listener._record_packet("192.0.2.1", 1.0)
             listener._record_packet("192.0.2.2", 1.0)
             listener._record_packet("192.0.2.3", 1.0)

@@ -1,127 +1,56 @@
-# No One Survived Dedicated Server — Docker
+# No One Survived mit Docker
 
-[English](README.md) · [Konfiguration](docs/CONFIGURATION.de.md) · [Portainer](docs/PORTAINER.de.md) · [Netzwerk](docs/NETWORKING.de.md) · [Fehlerbehebung](docs/TROUBLESHOOTING.de.md)
+[English](README.md) · [Portainer](docs/PORTAINER.de.md) · [Konfiguration](docs/CONFIGURATION.de.md) · [Netzwerk](docs/NETWORKING.de.md) · [Fehlerbehebung](docs/TROUBLESHOOTING.de.md)
 
-Ein Wine-/SteamCMD-Container für den Dedicated Server von **No One Survived**. Er installiert und aktualisiert den Server automatisch, hält Spielstände persistent, weckt bei einem erlaubten UDP-Paket und beendet den Gameserverprozess nach einer einstellbaren Leerlaufzeit.
+Der erste Verbindungsversuch weckt den Dedicated Server von **No One Survived**. Sobald er läuft, verbindest du dich noch einmal. Bleibt die Welt eine Stunde lang leer, beendet der Container den Spielserver und Wine. Der Container selbst läuft weiter und wartet auf das nächste UDP-Paket.
 
-> Dieses Projekt ist inoffiziell und steht in keiner Verbindung zu Cat Play Studio, Steam oder Valve. Spiel- und Dedicated-Server-Dateien werden nicht weiterverteilt.
+## Erster Start mit Docker Compose
 
-## Schnellstart mit Docker Compose
+Du brauchst einen Linux-Host mit x86-64-Prozessor (`linux/amd64`) und Docker Compose v2. Plane für den ersten Start Zeit und Platz für den Download des Windows-Servers über SteamCMD ein. Für Portainer gibt es eine [eigene Anleitung mit Stack-Vorlage](docs/PORTAINER.de.md).
 
 ```bash
 git clone https://github.com/dadeeen/no-one-survived-server.git
 cd no-one-survived-server
-
 cp .env.example .env
-
 install -d -m 0700 secrets
-printf '%s\n' 'server-passwort-waehlen' > secrets/server_password.txt
-printf '%s\n' 'langes-zufaelliges-admin-passwort-waehlen' > secrets/admin_password.txt
-chmod 0600 secrets/*.txt
-# An PUID:PGID in .env anpassen (hier die Standardwerte); als Root ohne sudo.
-sudo chown 1000:1000 secrets/*.txt
+(umask 077 && touch secrets/server_password.txt secrets/admin_password.txt)
+```
 
+1. Schreib in jede der beiden Dateien ein eigenes Passwort. Eine Zeile pro Datei genügt. Das Admin-Passwort bleibt bei dir.
+2. Stell in `.env` den `SERVER_NAME` und die Zeitzone `TZ` ein. Mit `HOST_BIND_ADDRESS=127.0.0.1` erreichst du den Server nur auf dem Host. Die Vorlage veröffentlicht UDP `7777` und `27015` auf allen IPv4-Adressen.
+3. Passe die IDs im folgenden Befehl an, falls du `PUID` oder `PGID` geändert hast. Starte dann den Container.
+
+```bash
+sudo chown 1000:1000 secrets/server_password.txt secrets/admin_password.txt
 docker compose -f compose.yaml -f compose.secrets.yaml up -d
-docker compose logs -f
-```
-
-Beim ersten Start werden der Windows-Dedicated-Server heruntergeladen und Wine vorbereitet. Meldet `nosctl status` den Zustand `SLEEPING`, ist die Einrichtung abgeschlossen:
-
-```bash
+docker logs --tail 50 no-one-survived
 docker exec no-one-survived nosctl status
 ```
 
-Das erste Verbindungspaket weckt den Server, kann den Beitritt aber nicht abschließen. Favorit oder Direktverbindung nach dem Serverstart erneut aufrufen, üblicherweise nach ungefähr 30–90 Sekunden.
+Sobald `nosctl status` **`SLEEPING` und `"wake_armed": true`** meldet, kannst du den Server über die IP des Hosts oder einen Steam-Favoriten wecken. Der erste Versuch kann mit einem Timeout enden. Warte auf `RUNNING` oder `IDLE` und verbinde dich erneut.
 
-## Schnellstart mit Portainer
+Standardmäßig dürfen private Netze den Server wecken. `WAKE_SOURCE_POLICY` regelt nur das Aufwecken. Begrenze den Zugang zum laufenden Spiel über Firewall und Serverpasswort. Die [Netzwerkanleitung](docs/NETWORKING.de.md) erklärt die Einstellungen für LAN und VPN.
 
-Für Portainer gibt es einen fertigen Stack. Die [Portainer-Anleitung](docs/PORTAINER.de.md) führt durch das Anlegen der Passwortdateien, die Bereitstellung im Webeditor und den ersten Start.
+## Im laufenden Betrieb
 
-## Häufigste Einstellungen
+| Aufgabe | Befehl |
+|---|---|
+| Status und Spielerzahl prüfen | `docker exec no-one-survived nosctl status` |
+| Spielserver starten | `docker exec no-one-survived nosctl wake` |
+| Spielserver stoppen | `docker exec no-one-survived nosctl sleep` |
 
-Für Docker Compose vor dem Deployment `.env` bearbeiten. In Portainer dieselben Werte direkt unter `environment:` im Stack ändern:
+**`nosctl sleep` trennt auch verbundene Spieler.** Prüfe vorher die Spielerzahl und lass alle die Welt verlassen. No One Survived bestätigt dem Supervisor keinen abgeschlossenen Speichervorgang. Für den automatischen Schlaf kannst du `IDLE_TIMEOUT_SECONDS` anpassen. [So funktioniert die Spielerabfrage](docs/WAKE-AND-SLEEP.de.md).
 
-```env
-SERVER_NAME=Mein NoS Server
-MAX_PLAYERS=8
-TZ=Europe/Berlin
-IDLE_TIMEOUT_SECONDS=3600
-WAKE_SOURCE_POLICY=private
-```
+Spielstände, Logs und INI-Dateien liegen im Volume unter `/data/saved`. Behalte `STACK_NAME` bei, damit Compose dasselbe Volume einbindet. Sichere deine Welt vor einem Update auch [außerhalb des Docker-Hosts](docs/BACKUP-RESTORE.de.md).
 
-Die empfohlene `.env.example` und der Portainer-Stack decken den normalen Einstieg einschließlich des im Smoke-Test geprüften Xvfb-Wine-Pfads ab. Alle unterstützten optionalen Einstellungen stehen unter [Konfiguration](docs/CONFIGURATION.de.md).
+## Selbst bauen
 
-## Funktionsweise von Wake-on-Packet
-
-Im Schlafzustand bleibt der Container aktiv, aber `WRSHServer.exe` und Wine sind beendet. Ein kleiner Python-Listener belegt UDP-Port `7777` und/oder `27015`. Trifft ein erlaubtes Paket ein, schließt der Listener seine Sockets und startet den Gameserver.
-
-Meldet der Server über den eingestellten Zeitraum null Spieler, wird er sauber beendet und der Listener erneut aktiviert. Die Standardrichtlinie `private` akzeptiert übliche private LAN-, Container- und geroutete VPN-Bereiche und lehnt öffentliche IPv4-Wake-Pakete ab. `allowlist` dient für explizite CIDRs; `any` nur für bewusst öffentliches Wake verwenden.
-
-## Nützliche Befehle
+Mit der oben angelegten `.env` kannst du das Image lokal bauen.
 
 ```bash
-# Zustand und Spielerzahl
-docker exec no-one-survived nosctl status
-
-# Manuell aufwecken
-docker exec no-one-survived nosctl wake
-
-# Gameserver sauber schlafen legen
-docker exec no-one-survived nosctl sleep
-
-# Container-Logs
-docker compose logs -f
-```
-
-Alternativ stehen Signale zur Verfügung:
-
-```bash
-docker kill --signal SIGUSR1 no-one-survived  # aufwecken
-docker kill --signal SIGUSR2 no-one-survived  # schlafen
-```
-
-## Persistente Verzeichnisstruktur
-
-```text
-/data/
-├── server/       von SteamCMD installierter Dedicated Server
-├── saved/        Spielstände, Logs, Game.ini und Engine.ini
-├── wine/         Wine-Prefix, bei Bedarf neu erzeugbar
-├── steamcmd/     selbst aktualisierende SteamCMD-Installation
-├── state/        Update-/Wine-Marker und generiertes Admin-Passwort
-├── home/         Home-Verzeichnis der Laufzeit
-└── backups/      optionale lokale Sicherungsarchive
-```
-
-`/data/server/WRSH/Saved` verweist auf `/data/saved`. Dadurch ersetzen Serverupdates oder eine Neuinstallation nicht den persistenten Spielstandordner. `/data/saved` sollte zusätzlich außerhalb des Docker-Hosts gesichert werden.
-
-## Netzwerk
-
-Clients verbinden sich mit einer erreichbaren Adresse des Docker-Hosts, der VM oder des Container-Hosts. In gerouteten Netzen sind meist Direkt-IP oder Steam-Favorit erforderlich, da Broadcast-Erkennung Router normalerweise nicht überschreitet.
-
-`WAKE_SOURCE_POLICY` steuert, wer den Server wecken darf. Den Zugriff auf den laufenden Server regeln Firewall und Serverpasswort.
-
-Ist der Server gelistet, aber über das Internet nicht erreichbar, können [DS-Lite oder CGNAT](docs/NETWORKING.de.md#ds-lite-und-cgnat) eingehende IPv4-Verbindungen verhindern.
-
-## Lokal bauen
-
-```bash
-cp .env.example .env
 docker compose -f compose.yaml -f compose.build.yaml build
 ```
 
-Die Laufzeit wird direkt aus dem offiziellen Image `debian:trixie-slim`, den offiziellen stabilen WineHQ-Paketen der gewählten Wine-11-Linie und Valves SteamCMD-Bootstrap gebaut. Sie verwendet weder ein fremdes Gameserver-Control-Panel noch eine vorgefertigte Gameserver-Laufzeit. Bei einer Veröffentlichung werden Debian-Digest und WineHQ-Paketversion festgeschrieben; der SteamCMD-Archivhash des geprüften Kandidaten wird zur Nachvollziehbarkeit aufgezeichnet; transitive APT-Pakete werden nicht über einen historischen Paket-Snapshot eingefroren.
+[Architektur und weitere Spiele](docs/ARCHITECTURE.de.md#ein-weiteres-spiel-anbinden) · [Tests](docs/LOCAL-CI.de.md) · [Paketquellen](docs/UPSTREAM.de.md) · [Changelog](CHANGELOG.md) · [Sicherheit](SECURITY.de.md)
 
-## Validierungsstand
-
-Lokale Tests mit dem Dedicated Server haben Installation, Update, Wine-Start, Aufwecken per UDP, A2S-Antwort und sauberes Einschlafen bestätigt. Offen sind Langzeitbetrieb, der Erhalt von Spielständen über Spielupdates hinweg und die öffentliche Erreichbarkeit bei unterschiedlichen Anschlussarten.
-
-## Dokumentation
-
-Weitere Anleitungen: [Wake & Sleep](docs/WAKE-AND-SLEEP.de.md) sowie [Backup und Wiederherstellung](docs/BACKUP-RESTORE.de.md).
-
-Projekt- und Wartungsdokumentation: [Lokale CI](docs/LOCAL-CI.de.md), [Architektur](docs/ARCHITECTURE.de.md), [Upstream-Kompatibilität](docs/UPSTREAM.de.md), [Changelog](CHANGELOG.md) und [Sicherheitsrichtlinie](SECURITY.de.md).
-
-## Lizenz
-
-Der Projektcode steht unter der MIT-Lizenz. Für Debian, Wine, SteamCMD und den Gameserver gelten jeweils deren eigene Lizenzen und Bedingungen.
+Inoffizielles Projekt ohne Verbindung zu Cat Play Studio, Steam oder Valve. Der Projektcode steht unter der [MIT-Lizenz](LICENSE). Für Debian, Wine, SteamCMD und das Spiel gelten deren eigene Bedingungen. Das Image enthält keine Spieldateien.

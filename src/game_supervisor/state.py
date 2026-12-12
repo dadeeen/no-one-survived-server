@@ -2,18 +2,45 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 HEARTBEAT_WRITE_INTERVAL_SECONDS = 5.0
+SUPERVISOR_FIELDS = frozenset(
+    "self ok state state_since heartbeat pid players ready last_error wake_source "
+    "wake_armed wake_ports arm_in_seconds sleep_blocked auto_sleep_suspended "
+    "last_exit_code stop_reason readiness_timeout crash_restarts recovery_required "
+    "retry_in_seconds startup_retry_attempt cleanup_error".split()
+)
+
+
+def game_fields(fields: Mapping[str, object]) -> dict[str, object]:
+    """Keep optional game diagnostics separate from the supervisor's own status."""
+    result: dict[str, object] = {}
+    for key, value in fields.items():
+        if not isinstance(key, str) or key in SUPERVISOR_FIELDS:
+            print("[status] Ignoring a reserved game status key", file=sys.stderr)
+            continue
+        try:
+            # Copy mutable values too. A later adapter change must not make
+            # future status writes (including an ERROR report) impossible.
+            result[key] = json.loads(json.dumps(value, allow_nan=False))
+        except (TypeError, ValueError, RecursionError):
+            print("[status] Ignoring a non-JSON game status value", file=sys.stderr)
+    return result
 
 
 class StateStore:
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self, path: Path, session_defaults: Mapping[str, object] | None = None
+    ) -> None:
         self.path = path
+        self._session_defaults = game_fields(session_defaults or {})
         self._lock = threading.RLock()
         now = time.time()
         self._data: dict[str, Any] = {
@@ -25,8 +52,7 @@ class StateStore:
             "ready": False,
             "last_error": None,
             "wake_source": None,
-            "a2s_ok": None,
-            "a2s_error": None,
+            **self._session_defaults,
         }
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._write_locked()
@@ -58,12 +84,7 @@ class StateStore:
                 self._data["state_since"] = now
                 changed = True
             if state == "STARTING":
-                if self._data.get("a2s_ok") is not None:
-                    self._data["a2s_ok"] = None
-                    changed = True
-                if self._data.get("a2s_error") is not None:
-                    self._data["a2s_error"] = None
-                    changed = True
+                values = {**self._session_defaults, **values}
             if state != "ERROR":
                 for key in ("retry_in_seconds", "startup_retry_attempt"):
                     if key in self._data:

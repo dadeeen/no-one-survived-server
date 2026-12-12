@@ -2,102 +2,59 @@
 
 [Deutsch](TROUBLESHOOTING.de.md) · [Back to README](../README.md)
 
-## Container is healthy but the server is not visible
-
-Run:
+Start with the current status and the last few log entries.
 
 ```bash
 docker exec no-one-survived nosctl status
+docker logs --tail 100 no-one-survived
 ```
 
-`SLEEPING` is healthy by design. Trigger a query/direct connection or run `nosctl wake`. Wait for `RUNNING`/`IDLE`, then retry the client connection.
+## The container is healthy but the server is missing
 
-## A packet does not wake the server
+`SLEEPING` is a normal state. Start the game with `docker exec no-one-survived nosctl wake`. Wait for `RUNNING` or `IDLE` and try connecting again.
 
-Check:
+## Manual wake works but connecting doesn't wake the game
 
-- UDP, not TCP, is published;
-- `WAKE_ON_GAME_PORT` or `WAKE_ON_QUERY_PORT` is true;
-- source address is accepted by `WAKE_SOURCE_POLICY`;
-- with `allowlist`, `WAKE_ALLOWED_NETWORKS` contains the observed source subnet;
-- `WAKE_PACKET_COUNT` is not higher than the number of attempts;
-- firewall rules permit the packet;
-- the container, rather than only the game process, is running.
+1. Check `wake_armed` and `wake_ports` while the server is `SLEEPING`. The delay after a stop may still be active. Disabling both wake ports leaves only manual wake.
+2. Compare `docker port no-one-survived` with `GAME_PORT` and `QUERY_PORT`. Both require UDP and matching firewall rules.
+3. Compare the [allowed source networks](NETWORKING.md#wake-source-policies) with the IP that reaches the container after NAT or VPN routing. Send enough packets to meet `WAKE_PACKET_COUNT`. Only accepted requests appear in the logs.
 
-Logs show accepted packets. Denied packets are intentionally not logged to avoid log flooding.
+## The server wakes up immediately
 
-## The server wakes immediately after sleeping
+Steam favorites and monitoring can poll the query port regularly. Look for `[wake] Accepted wake packet` to see the source and destination port. Try a longer delay with `WAKE_ARM_DELAY_SECONDS=15` or increase `WAKE_PACKET_COUNT` to `2`.
 
-Increase:
+## An empty server never sleeps
 
-```env
-WAKE_ARM_DELAY_SECONDS=15
-WAKE_PACKET_COUNT=2
-```
+Check `players`, `a2s_ok`, `a2s_error` and `state_since`. A failed query resets the [idle timer](WAKE-AND-SLEEP.md). Verify the host and UDP port used for A2S.
 
-Keep `WAKE_SOURCE_POLICY=private` or use a strict `allowlist`. Repeated Steam favorite refreshes or monitoring systems can generate query packets.
+## SteamCMD reports an error
 
-## Automatic sleep never occurs
+Review the SteamCMD output and check free disk space and internet access. For a damaged installation, try an update with `VALIDATE_ON_UPDATE=true`, then reset the option. `START_ON_UPDATE_FAILURE=true` allows startup with existing files if an update fails. The initial install must succeed.
 
-Inspect `nosctl status` for:
+## Wine won't start after an image change
 
-- `players`;
-- `a2s_ok`;
-- `a2s_error`;
-- `state` and `state_since`.
+Set `RESET_WINEPREFIX=true` to recreate the prefix on the next start. Remove the option afterwards. Saves live separately under `/data/saved`.
 
-The default fail-safe does not sleep after A2S failures. Verify the query port, server response and identical host/container port numbers. `ALLOW_LOG_ONLY_IDLE=true` is available, but may be unsafe if log formats change.
-
-## SteamCMD update fails
-
-The first installation requires internet access and enough free space. Review the complete SteamCMD output. For an existing installation only, `START_ON_UPDATE_FAILURE=true` permits startup with old files. Do not use it to mask a permanently broken initial install.
-
-Repair mode:
-
-```env
-VALIDATE_ON_UPDATE=true
-```
-
-Return it to false after a successful validation.
-
-## Wine prefix problems after an image update
-
-Set once:
-
-```env
-RESET_WINEPREFIX=true
-```
-
-Recreate the container, then remove the variable. `/data/saved` is separate and is not deleted.
-
-## Permission errors
-
-Check the volume owner and configured IDs:
+## File permission errors
 
 ```bash
-docker exec no-one-survived id
-docker exec no-one-survived ls -ld /data /data/saved
+docker exec no-one-survived id nos
+docker exec no-one-survived ls -ldn /data /data/saved
 ```
 
-Change `PUID`/`PGID` or remove the matching `/data/.ownership-*` marker and recreate the container so ownership is reapplied.
+Compare the numeric IDs with `PUID` and `PGID`. If the IDs match but the files belong to the wrong user, remove the corresponding `/data/.ownership-*` marker and recreate the container.
 
-## Server process repeatedly crashes
+## The game keeps crashing
 
-After `MAX_CRASH_RESTARTS`, the supervisor enters `ERROR` and the health check fails. Collect:
+When `recovery_required=true`, the supervisor waits for a manual start. Check game updates, the Wine version, `Game.ini` and free memory. Use these commands to capture the container log and find the game logs.
 
 ```bash
-docker logs no-one-survived > nos-container.log
+docker logs no-one-survived > nos-container.log 2>&1
 docker exec no-one-survived find /data/saved/Logs -maxdepth 1 -type f -printf '%f\n'
 ```
 
-Check game updates, Wine changes, invalid `Game.ini` values and free memory. Do not simply raise the restart limit indefinitely.
+Remove private information before sharing logs. After fixing the problem, run `nosctl wake` to start the game again.
 
-## First installation replaced or moved a Saved directory
+## There are two Saved directories
 
-If SteamCMD created a real server-side `Saved` directory while `/data/saved` already contained data, the supervisor moves the conflicting directory to:
-
-```text
-/data/state/orphaned-server-saved-<timestamp>
-```
-
-This avoids silent data loss. Compare it manually before deletion.
+When `/data/saved` already contains data, the supervisor moves an extra `WRSH/Saved` directory to `/data/state/orphaned-server-saved-<suffix>`. Compare the saves and [back them up](BACKUP-RESTORE.md) before deleting anything.

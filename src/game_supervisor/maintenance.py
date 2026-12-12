@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from .operations import OperationCancelled
+from .operations import OperationCancelled, ProcessCleanupError
 
 
 class DataLock:
@@ -17,8 +17,8 @@ class DataLock:
     It must never be unlinked while this data volume is in use.
     """
 
-    def __init__(self, data_dir: Path) -> None:
-        self.path = data_dir / ".nos-maintenance.lock"
+    def __init__(self, path: Path) -> None:
+        self.path = path
         self._fd: int | None = None
         self._depth = 0
 
@@ -56,9 +56,28 @@ class DataLock:
             heartbeat()
             if cancel.wait(0.25):
                 raise OperationCancelled("Shutdown while waiting for save maintenance")
-        try:
+        with self._owned():
             if cancel.is_set():
                 raise OperationCancelled("Shutdown before data access")
             yield
+
+    @contextmanager
+    def try_hold(self) -> Iterator[bool]:
+        if not self.try_acquire():
+            yield False
+            return
+        with self._owned():
+            yield True
+
+    @contextmanager
+    def _owned(self) -> Iterator[None]:
+        release = True
+        try:
+            yield
+        except ProcessCleanupError:
+            # Leave the descriptor locked until the supervisor exits.
+            release = False
+            raise
         finally:
-            self.release()
+            if release:
+                self.release()

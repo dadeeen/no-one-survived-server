@@ -7,9 +7,10 @@ import sys
 from functools import cache
 from typing import Callable
 
+from game_supervisor.settings import TRUE_VALUES
+
 from .ini_merge import ARRAY_OPERATORS, ini_section_values, merge_ini
 from .settings import (
-    TRUE_VALUES,
     Settings,
     SettingsError,
     read_json_object,

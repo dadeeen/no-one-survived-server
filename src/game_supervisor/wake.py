@@ -74,7 +74,8 @@ class WakeListener:
             for port in self.ports:
                 listener_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 self._sockets.append(listener_sock)
-                listener_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                # A still-running game may have SO_REUSEADDR enabled. We must
+                # never share its port, even during a failed shutdown.
                 listener_sock.bind((self.bind_address, port))
                 listener_sock.setblocking(False)
                 selector.register(listener_sock, selectors.EVENT_READ, data=port)

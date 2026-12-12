@@ -1,10 +1,9 @@
-# Copy-and-paste Portainer stack.
-# Edit the values below directly before deploying.
-# Keep the Portainer stack name stable because it determines the data volume name.
+# Set up the password files first (docs/PORTAINER.md).
+# Keep the stack name when updating so Portainer reuses the data volume.
 
 services:
   no-one-survived:
-    # Replace latest with a tested release tag such as 0.1.0 for stable operation.
+    # To pin a release, replace latest with the full version number without the v.
     image: ghcr.io/dadeeen/no-one-survived-server:latest
     container_name: no-one-survived
     restart: unless-stopped
@@ -20,13 +19,13 @@ services:
       PUID: "1000"
       PGID: "1000"
       UMASK: "0027"
-      # This is the same Wine path used by the image smoke test.
+      # Run Wine with a virtual display.
       USE_XVFB: "true"
 
       GAME_PORT: "7777"
       QUERY_PORT: "27015"
 
-      # Prepare the server, then keep the container alive in low-overhead wake mode.
+      # Wait for a UDP packet before starting the game.
       START_SERVER_ON_CONTAINER_START: "false"
       AUTO_SLEEP_ENABLED: "true"
       IDLE_TIMEOUT_SECONDS: "3600"

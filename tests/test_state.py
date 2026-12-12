@@ -7,13 +7,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from nos_server.state import StateStore
+from game_supervisor.state import StateStore
 
 
 class StateStoreTests(unittest.TestCase):
     def test_a2s_fields_exist_before_first_query_and_reset_on_start(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            state = StateStore(Path(directory) / "state.json")
+            state = StateStore(
+                Path(directory) / "state.json", {"a2s_ok": None, "a2s_error": None}
+            )
             initial = state.snapshot()
             state.update(a2s_ok=True, a2s_error="stale failure")
             state.set_state("STARTING")
@@ -56,7 +58,9 @@ class StateStoreTests(unittest.TestCase):
             path = Path(directory) / "custom.state.json"
             old_umask = os.umask(0)
             try:
-                with patch("nos_server.state.os.replace", wraps=os.replace) as replace:
+                with patch(
+                    "game_supervisor.state.os.replace", wraps=os.replace
+                ) as replace:
                     StateStore(path)
             finally:
                 os.umask(old_umask)
@@ -75,10 +79,10 @@ class StateStoreTests(unittest.TestCase):
             with self.subTest(method=method):
                 with tempfile.TemporaryDirectory() as directory:
                     path = Path(directory) / "state.json"
-                    with patch("nos_server.state.time.time", return_value=2000.0):
+                    with patch("game_supervisor.state.time.time", return_value=2000.0):
                         state = StateStore(path)
                         state.set_state("SLEEPING")
-                    with patch("nos_server.state.time.time", return_value=1000.0):
+                    with patch("game_supervisor.state.time.time", return_value=1000.0):
                         getattr(state, method)(*args)
                     persisted = json.loads(path.read_text(encoding="utf-8"))
                 self.assertEqual(persisted["heartbeat"], 1000.0)

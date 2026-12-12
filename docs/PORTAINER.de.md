@@ -4,18 +4,14 @@
 
 ## Passwortdateien auf dem Docker-Host anlegen
 
-Vor dem ersten Deployment die beiden Beispielpasswörter durch eigene, nicht leere Werte ersetzen. Verwendet der Stack andere Werte für `PUID` und `PGID`, die IDs auch in diesen Befehlen anpassen. Der Stack bindet die beiden Dateien schreibgeschützt ein.
+Lege auf dem Docker-Host zwei Dateien mit je einem eigenen, einzeiligen Passwort an. Der Stack bindet die Dateien schreibgeschützt ein. Die IDs bei `chown` müssen zu `PUID` und `PGID` im Stack passen.
 
 ```bash
-sudo install -d -m 0750 -o 1000 -g 1000 /opt/games/no-one-survived/secrets
-
-printf '%s\n' 'ein-starkes-serverpasswort' \
-  | sudo tee /opt/games/no-one-survived/secrets/server_password.txt >/dev/null
-printf '%s\n' 'ein-langes-zufaelliges-adminpasswort' \
-  | sudo tee /opt/games/no-one-survived/secrets/admin_password.txt >/dev/null
-
-sudo chown 1000:1000 /opt/games/no-one-survived/secrets/*.txt
-sudo chmod 0400 /opt/games/no-one-survived/secrets/*.txt
+dir=/opt/games/no-one-survived/secrets
+sudo install -d -m 0700 "$dir"
+sudoedit "$dir/server_password.txt" "$dir/admin_password.txt"
+sudo chown 1000:1000 "$dir/server_password.txt" "$dir/admin_password.txt"
+sudo chmod 0400 "$dir/server_password.txt" "$dir/admin_password.txt"
 ```
 
 ## Stack bereitstellen
@@ -24,7 +20,7 @@ Für ein privates GHCR-Paket vor dem Deployment `ghcr.io` als Registry hinterleg
 
 1. In Portainer **Stacks → Add stack → Web editor** öffnen und die [Stack-Vorlage](../examples/portainer-stack.yaml) einfügen.
 2. Einen dauerhaften Stacknamen wählen. Beim Namen `no-one-survived` liegen die Daten im Volume `no-one-survived_data`. Nach einer Umbenennung bindet Portainer ein neues, leeres Volume ein. Das bisherige Volume bleibt erhalten.
-3. Unter `environment:` Zeitzone, Servername und Spielerlimit anpassen. Zahlen und boolesche Werte in Anführungszeichen setzen. Für eine feste Version in der Zeile `image:` den Tag `latest` durch den gewünschten Release-Tag ersetzen. Der Stack funktioniert ohne separate `.env`-Datei.
+3. Unter `environment:` Zeitzone, Servername und Spielerlimit anpassen. Zahlen und boolesche Werte in Anführungszeichen setzen. Für eine feste Version in der Zeile `image:` `latest` durch die Versionsnummer ohne führendes `v` ersetzen. Der Stack funktioniert ohne separate `.env`-Datei.
 4. **Deploy the stack** wählen und das Containerprotokoll öffnen. Beim ersten Start lädt SteamCMD den Dedicated Server herunter und Wine bereitet den Start vor.
 
 ## Ersten Start prüfen
@@ -34,11 +30,11 @@ docker logs --tail 100 no-one-survived
 docker exec no-one-survived nosctl status
 ```
 
-Bei `SLEEPING` ist der Server bereit zum Aufwecken. Portainer zeigt den Container dabei als gesund an. Den Container weiterlaufen lassen, damit der UDP-Listener erreichbar bleibt. Der erste Verbindungsversuch weckt das Spiel. Sobald der Gameserver läuft, erneut verbinden.
+Lass den Container laufen. Bei `SLEEPING` und `wake_armed=true` kann der erste Verbindungsversuch den Server wecken. Sobald der Status `RUNNING` oder `IDLE` zeigt, verbinde dich erneut.
 
 ## Image aktualisieren
 
-Die Release Notes lesen, den Gameserver schlafen legen und ein [Backup außerhalb des Docker-Hosts sichern](BACKUP-RESTORE.de.md). Den Image-Tag im bestehenden Stack ändern und den Container mit demselben Stacknamen und Volume neu erstellen. Anschließend den Zustand mit `nosctl status` prüfen.
+Im [Changelog](../CHANGELOG.md) nach Änderungen schauen. Sobald alle Spieler die Welt verlassen haben, den Server mit `nosctl sleep` stoppen und ein [Backup außerhalb des Docker-Hosts sichern](BACKUP-RESTORE.de.md). Den Image-Tag im bestehenden Stack ändern und den Container mit demselben Stacknamen und Volume neu erstellen. Anschließend den Zustand mit `nosctl status` prüfen.
 
 ## Zweite Serverinstanz
 

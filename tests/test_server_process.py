@@ -10,12 +10,42 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
+from game_supervisor.a2s import A2SError, ServerInfo
+from game_supervisor.wine import WINE, WINESERVER, XVFB_RUN, wine_environment
 from nos_server.server_process import ServerProcess
 from nos_server.settings import Settings
-from nos_server.wine import WINE, WINESERVER, XVFB_RUN, wine_environment
 
 
 class ServerProcessTests(unittest.TestCase):
+    def test_log_estimates_are_scoped_to_one_launch_before_first_a2s_reply(
+        self,
+    ) -> None:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(
+                os.environ,
+                {"DATA_DIR": directory, "ALLOW_LOG_ONLY_IDLE": "true"},
+                clear=True,
+            ),
+            patch("nos_server.server_process.query_info") as query,
+        ):
+            settings = Settings.from_env()
+            game = ServerProcess(settings)
+            game._handle_output_line("LogNet: Login request: ?Name=Test userId: [42]\n")
+            valid = ServerInfo(
+                1, "Test", "Map", "WRSH", "NoS", 2329680, 0, 8, 0, 2329680
+            )
+            timeout = A2SError("timeout")
+            query.side_effect = [timeout, valid, timeout, timeout]
+            first = game.observe_players()
+            self.assertTrue(first.estimated)
+            self.assertEqual(first.players, 1)
+            self.assertEqual(game.observe_players().players, 0)
+            self.assertIsNone(game.observe_players().players)
+            second = ServerProcess(settings).observe_players()
+            self.assertTrue(second.estimated)
+            self.assertEqual(second.players, 0)
+
     def test_default_command_uses_xvfb(self) -> None:
         with (
             tempfile.TemporaryDirectory() as directory,
@@ -55,7 +85,7 @@ class ServerProcessTests(unittest.TestCase):
             patch.dict(os.environ, {"DATA_DIR": directory}, clear=True),
         ):
             settings = Settings.from_env()
-            environment = wine_environment(settings)
+            environment = wine_environment(settings.wine)
         self.assertEqual(environment["SteamAppId"], "1963370")
         self.assertEqual(
             environment["LD_LIBRARY_PATH"], str(settings.server_dir / "linux64")
@@ -74,7 +104,7 @@ class ServerProcessTests(unittest.TestCase):
             ),
         ):
             settings = Settings.from_env()
-            environment = wine_environment(settings)
+            environment = wine_environment(settings.wine)
         self.assertEqual(
             environment["LD_LIBRARY_PATH"],
             f"{settings.server_dir / 'linux64'}:/opt/first:/opt/second",
@@ -89,7 +119,7 @@ class ServerProcessTests(unittest.TestCase):
                 clear=True,
             ),
         ):
-            environment = wine_environment(Settings.from_env())
+            environment = wine_environment(Settings.from_env().wine)
         self.assertEqual(environment["USER"], "nos")
         self.assertEqual(environment["LOGNAME"], "nos")
 
@@ -105,7 +135,7 @@ class ServerProcessTests(unittest.TestCase):
             process.pid = 123
             process.stdout = iter(())
             with patch(
-                "nos_server.server_process.subprocess.Popen", return_value=process
+                "game_supervisor.wine_process.subprocess.Popen", return_value=process
             ) as popen:
                 server = ServerProcess(settings)
                 self.assertEqual(server.start(), 123)
@@ -133,9 +163,9 @@ class ServerProcessTests(unittest.TestCase):
             server = ServerProcess(settings)
             server.process = process
             with (
-                patch("nos_server.server_process.os.killpg") as killpg,
+                patch("game_supervisor.wine_process.os.killpg") as killpg,
                 patch(
-                    "nos_server.server_process.subprocess.run",
+                    "game_supervisor.wine_process.subprocess.run",
                     side_effect=[subprocess.TimeoutExpired("wineserver", 10), None],
                 ),
             ):
@@ -162,8 +192,8 @@ class ServerProcessTests(unittest.TestCase):
             server = ServerProcess(settings)
             server.process = process
             with (
-                patch("nos_server.server_process.os.killpg"),
-                patch("nos_server.server_process.subprocess.run"),
+                patch("game_supervisor.wine_process.os.killpg"),
+                patch("game_supervisor.wine_process.subprocess.run"),
             ):
                 with self.assertRaisesRegex(RuntimeError, "did not exit"):
                     server.stop()
@@ -187,16 +217,17 @@ class ServerProcessTests(unittest.TestCase):
             server = ServerProcess(settings)
             with (
                 patch(
-                    "nos_server.server_process.subprocess.Popen", return_value=process
+                    "game_supervisor.wine_process.subprocess.Popen",
+                    return_value=process,
                 ),
                 patch(
-                    "nos_server.server_process.threading.Thread.start",
+                    "game_supervisor.wine_process.threading.Thread.start",
                     side_effect=RuntimeError("cannot start output thread"),
                 ),
             ):
                 with self.assertRaisesRegex(RuntimeError, "cannot start output thread"):
                     server.start()
-            with patch("nos_server.server_process.subprocess.run") as wait_for_wine:
+            with patch("game_supervisor.wine_process.subprocess.run") as wait_for_wine:
                 self.assertEqual(server.stop(), 0)
             wait_for_wine.assert_called_once()
             self.assertEqual(wait_for_wine.call_args.args[0], [WINESERVER, "-w"])

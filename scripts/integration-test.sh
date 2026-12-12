@@ -40,7 +40,9 @@ docker run -d \
   -e PREPARE_ON_CONTAINER_START=true \
   -e START_SERVER_ON_CONTAINER_START=false \
   -e AUTO_SLEEP_ENABLED=true \
-  -e IDLE_TIMEOUT_SECONDS=300 \
+  -e IDLE_TIMEOUT_SECONDS=60 \
+  -e IDLE_CHECK_INTERVAL_SECONDS=5 \
+  -e UPDATE_RETRY_DELAY_SECONDS=30 \
   -e MIN_UPTIME_SECONDS=0 \
   -e WAKE_SOURCE_POLICY=private \
   -e WAKE_ALLOWED_NETWORKS= \
@@ -56,7 +58,18 @@ wait_for_state() {
       return 1
     fi
     status_json="$(docker exec "$name" nosctl status 2>/dev/null || true)"
-    state="$(printf '%s' "$status_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))' 2>/dev/null || true)"
+    state="$(printf '%s' "$status_json" | python3 -c '
+import json, sys
+status = json.load(sys.stdin)
+state = status.get("state", "")
+if state == "SLEEPING":
+    if (status.get("wake_armed") is not True
+            or status.get("wake_ports") != [7777, 27015]
+            or status["pid"] is not None
+            or (sys.argv[1] and status.get("stop_reason") != sys.argv[1])):
+        state = "WAITING_FOR_LISTENER"
+print(state)
+' "${3:-}" 2>/dev/null || true)"
     case ",$wanted," in
       *",$state,"*) return 0 ;;
     esac
@@ -99,31 +112,48 @@ require_container_path -f /data/server/WRSH/Binaries/Win64/WRSHServer.exe "dedic
 require_container_path -f /data/wine/system.reg "Wine registry"
 require_container_symlink_target /data/server/WRSH/Saved /data/saved "persistent save"
 
-echo "Sending UDP wake packet through the published query port..."
-python3 - <<'PY'
+wake_game() {
+  echo "Sending UDP wake packet to port $1..."
+  python3 - "$1" <<'PY'
 import socket
+import sys
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-    sock.sendto(b'\xff\xff\xff\xffTSource Engine Query\x00', ('127.0.0.1', 37015))
+    sock.bind(("127.0.0.1", 0))
+    sock.sendto(b'\xff\xff\xff\xffTSource Engine Query\x00', ('127.0.0.1', int(sys.argv[1])))
 PY
+  wait_for_state "STARTING,RUNNING,IDLE" 300
+}
 
-wait_for_state "STARTING,RUNNING,IDLE" 300
-
-if [[ "${FULL_RUNTIME:-false}" == "true" ]]; then
+wait_for_a2s() {
+  local elapsed ok
   echo "Waiting for a successful real A2S response..."
   elapsed=0
   ok=false
   while (( elapsed < 1200 )); do
-    ok="$(docker exec "$name" nosctl status 2>/dev/null | python3 -c 'import json,sys; print(str(json.load(sys.stdin).get("a2s_ok", False)).lower())' 2>/dev/null || true)"
+    ok="$(docker exec "$name" nosctl status 2>/dev/null | python3 -c '
+import json,sys
+status = json.load(sys.stdin)
+print("true" if status.get("pid") and status.get("a2s_ok") is True else "false")
+' 2>/dev/null || true)"
     [[ "$ok" == true ]] && break
     sleep 10
     elapsed=$((elapsed + 10))
   done
   [[ "$ok" == true ]] || { echo "No successful A2S response" >&2; exit 1; }
+}
+
+wake_game 37015
+if [[ "${FULL_RUNTIME:-false}" == "true" ]]; then
+  wait_for_a2s
+  echo "Waiting for idle sleep and both UDP listeners..."
+  wait_for_state "SLEEPING" 300 "idle timeout"
+  wake_game 17777
+  wait_for_a2s
 fi
 
 echo "Requesting graceful sleep..."
 docker exec "$name" nosctl sleep >/dev/null
-wait_for_state "SLEEPING" 180
+wait_for_state "SLEEPING" 180 "manual sleep request"
 
 require_container_path -d /data/saved "persistent save directory"
 echo "Integration test completed"
