@@ -12,6 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SecurityWorkflowTests(unittest.TestCase):
+    def test_release_checks_candidate_before_push(self) -> None:
+        workflow = (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+        scan = workflow.index("image-ref: nos-release-candidate:")
+        gate = workflow.index("run: bash scripts/check-image-vulnerabilities.sh")
+        self.assertLess(scan, gate)
+        self.assertLess(gate, workflow.index("uses: docker/build-push-action@"))
+
     def test_scheduled_scan_checks_out_its_policy_script(self) -> None:
         workflow = (ROOT / ".github/workflows/security-scan.yml").read_text(
             encoding="utf-8"
@@ -73,6 +80,54 @@ class ImageSecurityTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("::warning::", result.stdout)
         self.assertIn("1 CRITICAL", result.stdout)
+
+    def test_lists_unique_ids_but_counts_every_affected_package(self) -> None:
+        critical = {"Severity": "CRITICAL", "VulnerabilityID": "CVE-2026-1234"}
+        high = {
+            "Severity": "HIGH",
+            "VulnerabilityID": "GHSA-abcd-2345-6789",
+            "FixedVersion": "1.2.3",
+        }
+        result = self.run_report(self.report([critical, critical, high]))
+        self.assertNotEqual(result.returncode, 0)
+        warning, error = result.stdout.splitlines()
+        self.assertIn("2 CRITICAL", warning)
+        self.assertEqual(warning.count("CVE-2026-1234"), 1)
+        self.assertIn("1 HIGH", error)
+        self.assertIn("GHSA-abcd-2345-6789", error)
+        self.assertNotIn("CVE-2026-1234", error)
+
+    def test_does_not_log_untrusted_report_fields(self) -> None:
+        result = self.run_report(
+            self.report(
+                [
+                    {
+                        "Severity": "CRITICAL",
+                        "VulnerabilityID": "CVE-2026-1234\n::error::private",
+                        "PkgName": "private",
+                        "Description": "private",
+                    },
+                    {"Severity": "CRITICAL", "VulnerabilityID": 42},
+                ]
+            )
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("2 CRITICAL", result.stdout)
+        self.assertIn("unknown", result.stdout)
+        self.assertNotIn("private", result.stdout + result.stderr)
+        self.assertNotIn("::error::", result.stdout)
+
+    def test_rejects_reports_without_debian_package_scan(self) -> None:
+        for kind, system in (("secret", "debian"), ("os-pkgs", "alpine")):
+            with self.subTest(kind=kind, system=system):
+                result = self.run_report(
+                    {
+                        "SchemaVersion": 2,
+                        "Results": [{"Target": "image", "Class": kind, "Type": system}],
+                    }
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("gate passed", result.stdout)
 
     def test_rejects_malformed_results(self) -> None:
         reports = (

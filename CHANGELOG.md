@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-24
+
+- Rebuilt the image with Debian security updates for Samba, Winbind and the shadow utilities. Recreate the container with the new image to apply the updates. Existing settings and data volumes are compatible.
+- Image checks now reject reports without a Debian package scan. The logs show the advisory IDs for blocking findings and critical findings that have no published fix.
+- Updated mypy to 2.5.0 and Ruff to 0.17.8. Building the Python package now requires setuptools 84.1.0 or later.
+
+## [0.2.1] - 2026-12-15
+
+- Rebuilt the 0.2.0 image with updated Debian packages. The supervisor code was unchanged.
+
 ## [0.2.0] - 2026-12-12
 
 Existing Compose and Portainer setups can reuse their settings and `/data` volume. If you store backups inside `WINEPREFIX`, move the archives and update `BACKUP_DIR` before upgrading. The server now rejects that layout because a Wine reset would delete the backups.

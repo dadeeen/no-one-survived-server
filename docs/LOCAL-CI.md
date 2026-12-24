@@ -41,3 +41,5 @@ This run downloads several gigabytes into a separate Docker volume. It wakes the
 ## What runs on GitHub
 
 The [publish workflow](../.github/workflows/publish.yml) builds and scans the image before pushing it to GHCR. A Git tag such as `v0.1.7` produces the image tag `0.1.7`. Stable versions can also advance `latest` and the minor version tag. A tag push creates a GitHub release linking to the [changelog](../CHANGELOG.md) at that commit. A manual run on a branch publishes an image tagged with the commit SHA.
+
+The [Trivy check](../scripts/check-image-vulnerabilities.sh) requires a Debian package scan. It blocks publication for HIGH or CRITICAL findings with an available fix. Review CRITICAL findings without a fix manually. The log counts affected packages for each advisory but lists each recognized CVE or GHSA ID only once per message. The full report stays on the runner.

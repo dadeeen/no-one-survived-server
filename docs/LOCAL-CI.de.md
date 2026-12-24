@@ -41,3 +41,5 @@ Dieser Lauf lädt mehrere Gigabyte in ein eigenes Docker-Volume. Er weckt den Se
 ## Was auf GitHub passiert
 
 Der [Publish-Workflow](../.github/workflows/publish.yml) baut und scannt das Image vor dem Push zu GHCR. Ein Git-Tag wie `v0.1.7` ergibt den Image-Tag `0.1.7`. Für stabile Versionen kann der Workflow außerdem `latest` und den Tag der Versionsreihe aktualisieren. Beim Tag-Push legt er ein GitHub-Release mit einem Link zum [Changelog](../CHANGELOG.md) des Commits an. Ein manueller Lauf auf einem Branch veröffentlicht ein Image mit SHA-Tag.
+
+Die [Trivy-Prüfung](../scripts/check-image-vulnerabilities.sh) setzt einen Scan der Debian-Pakete voraus. Sie blockiert die Veröffentlichung bei HIGH- oder CRITICAL-Funden mit verfügbarem Fix. Bewerte CRITICAL-Funde ohne Fix manuell. Das Protokoll zählt die betroffenen Pakete je Sicherheitsmeldung und nennt jede erkannte CVE- oder GHSA-Kennung nur einmal pro Nachricht. Der vollständige Bericht bleibt auf dem Runner.
